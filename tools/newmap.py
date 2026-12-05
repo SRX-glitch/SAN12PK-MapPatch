@@ -105,7 +105,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     # 전장 확인 화면의 거점 아이콘 사각형(변형별 덮어쓰기): 표 CAVE+0x900, 자료 CAVE+0x1800~
     ICT, ICD = cave + 0x900, cave + 0x1800
     for k, (v, c) in enumerate(sorted((v, c) for v, c in cfg.items() if 'Icons' in c)):
-        assert k < 10 and len(c['Icons']) == 48
+        assert k < 8 and len(c['Icons']) == 48
         put(ICD + 192 * k, struct.pack('<48i', *c['Icons']))
         put(ICT + 4 * v, struct.pack('<I', ICD + 192 * k))
 
@@ -157,15 +157,15 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
             put(AIX + v, bytes([k + 1]))
 
     # AI 작전 자료 고치기: 0x426d30 이 읽어 온 600B(지점 10개 × 60B) 위에 변형별 «(오프셋 u16, 값 u8)» 목록을 덧쓴다.
-    # cfg "AiPatch": [[오프셋, 값], ...] (tools/aiplan.py 가 만든다). 표 CAVE+0x820 (변형별 포인터), 목록 CAVE+0xf20~0x1000 (0xffff 로 끝)
+    # cfg "AiPatch": [[오프셋, 값], ...] (tools/aiplan.py 가 만든다). 표 CAVE+0x820 (변형별 포인터), 목록 CAVE+0x1e00~ (0xffff 로 끝)
     AIPTS = int(os.environ.get('SAN12_AIPTS') or 0)      # 시험용: 1 = 자리만 만들기, 2 = AI 지점 16칸
     # 16칸일 때 AiPatch 의 오프셋은 «16칸 배치»(칸 15 = 공격 본진, 9~14 = 추가 칸) 기준이고 0~959 까지 쓴다
-    APT, APD = cave + 0x820, cave + 0xf20
+    APT, APD = cave + 0x820, cave + 0x1e00              # 목록은 CAVE+0x1e00~0x2000 (512B). 아이콘 자료(ICD)는 8개까지만
     apn = 0
     for v, c in sorted(cfg.items()):
         if c.get('AiPatch'):
             blob = b''.join(struct.pack('<HB', o, b) for o, b in c['AiPatch']) + bytes([255, 255])
-            assert all(0 <= o < (960 if AIPTS >= 2 else 600 - 4) for o, _ in c['AiPatch']) and apn + len(blob) <= 0xe0, 'AiPatch 자리 부족'
+            assert all(0 <= o < (960 if AIPTS >= 2 else 600 - 4) for o, _ in c['AiPatch']) and apn + len(blob) <= 0x200, 'AiPatch 자리 부족'
             put(APD + apn, blob)
             put(APT + 4 * v, struct.pack('<I', APD + apn)); apn += len(blob)
 
