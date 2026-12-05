@@ -1,0 +1,333 @@
+"""삼국지12 PK 신맵 빌더 — 도시(변형)별로 전용 파일 칸을 만들어 연결한다.
+
+  python newmap.py build      newmaps.json 대로 아카이브·exe 를 다시 만든다(원본 백업에서 매번 새로)
+  python newmap.py revert     exe 와 아카이브를 원본으로 되돌린다
+
+newmaps.json 예:  {"29": {"clone": 29, "Color": "../export/v29_color_TEST.png"}}
+  clone  = 내용을 복제해 올 변형 번호(구조 14종 전부)
+  Color  = 원화 PNG(3072x2688)로 바꿔 넣기 (선택)
+  그 밖에 XY, Z, MiniMap, MidMap, MapInfo, Stage, CellDepth, Bmp2World, GFlat, GStairs, Grids, ObjS12, ObjLZP
+  키에 원시 파일 경로를 주면 그 파일을 그대로 넣는다.
+"""
+import json, os, shutil, struct, sys
+from keystone import Ks, KS_ARCH_X86, KS_MODE_32
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.argv, _argv = [sys.argv[0]], sys.argv
+import s12map
+sys.argv = _argv
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = s12map.ROOT
+EXE = s12map.EXE
+ARC = os.path.join(ROOT, 'resfiles_newmap.bin')     # 새 맵 전용 아카이브(게임 폴더)
+OLD_ARC = os.path.join(ROOT, 'resfiles_spitem0_pk.bin')
+ORIG = os.path.join(HERE, '..', 'backup', 'orig')
+CFG = os.environ.get('SAN12_CFG') or os.path.join(HERE, '..', 'newmaps.json')
+OUT = os.environ.get('SAN12_OUT')        # 주면 게임 폴더 대신 이 폴더에 아카이브·exe 를 만든다(패치 묶음용)
+if OUT:
+    os.makedirs(OUT, exist_ok=True)
+    ARC = os.path.join(OUT, os.path.basename(ARC))
+
+ARC_BASE = 0x714            # 새 아카이브의 전역 ID 시작 (0x712=DLC 칸, 0x713=«파일 없음» 표시값은 피한다)
+VA_NAMEPTR16 = 0x1e34db8 + 16 * 4   # 17번째 아카이브 이름 포인터(원래 spitem0: 문서 폴더에서 여는 DLC라 이 설치엔 없음)
+VA_BASE16 = 0x1e34e40
+NPAD = 256                  # 엔트리 수를 넉넉히(읽기 함수가 «전체 파일 수»와 비교)
+VA_BASE_END = 0x1e34e44     # 시작번호 표의 끝값(0x713) — 늘려야 새 ID 가 이 아카이브로 풀린다
+VA_BASETBL = 0x1e360d8      # 변형 -> 기본맵번호
+VA_TBL = {'Color': 0x1e361a0, 'XY': 0x1e36268, 'Z': 0x1e36330, 'MiniMap': 0x1e363f8, 'MidMap': 0x1e364b0}
+VA_INFOTBL = 0x1e37b98
+CAVE = 0x37556000           # .yingxue 끝쪽 빈 공간
+TYPES = ['Color', 'XY', 'Z', 'MiniMap', 'MidMap', 'MapInfo', 'Stage', 'CellDepth', 'Bmp2World',
+         'GFlat', 'GStairs', 'Grids', 'ObjS12', 'ObjLZP']
+HOOKED = ['CellDepth', 'Bmp2World', 'Stage', 'GFlat', 'GStairs', 'Grids', 'MapInfo', 'ObjS12', 'ObjLZP']
+
+
+def cf_num(c):
+    """clone 값이 대전맵("cf1"~"cf5")이면 그 번호, 아니면 None"""
+    return int(c[2:]) if isinstance(c, str) and c.lower().startswith('cf') else None
+
+
+def source_ids(g, v):
+    """변형 v 가 원래 쓰는 14종 파일의 전역 ID. v 가 "cfN" 이면 대전맵(변형 44+N) — 중간맵은 없다(None)"""
+    b = cf_num(v)
+    if b:
+        lo = b <= 3
+        d = {k: g.tbl[k][44 + b] for k in ('Color', 'XY', 'Z', 'MiniMap', 'MapInfo')}
+        d.update(MidMap=None, Stage=(0x53 if lo else 0x264) + b, CellDepth=(0x44 if lo else 0x262) + b,
+                 Bmp2World=(0x32 if lo else 0x266) + b, GFlat=(0x47 if lo else 0x25c) + b,
+                 GStairs=(0x4a if lo else 0x25e) + b, Grids=(0x4d if lo else 0x260) + b,
+                 ObjS12=0x256 + b, ObjLZP=0x251 + b)
+        return d
+    b = g.fbase[v]
+    d = {k: g.tbl[k][v] for k in ('Color', 'XY', 'Z', 'MiniMap', 'MidMap', 'MapInfo')}
+    if v == 14:   # 낙양 특례(코드에 박힌 Fixed 파일)
+        d.update(Stage=0x212, CellDepth=0x218, Bmp2World=0x217, GFlat=0x215, GStairs=0x216, Grids=0x214)
+    else:
+        d.update(Stage=0x45c + b, CellDepth=0x3c3 + b, Bmp2World=0x2d0 + b,
+                 GFlat=0x3de + b, GStairs=0x3f9 + b, Grids=0x414 + b)
+    d.update(ObjS12=0x6b2 + b, ObjLZP=0x697 + b)
+    return d
+
+
+def ensure_backup():
+    os.makedirs(ORIG, exist_ok=True)
+    for p in (EXE, OLD_ARC):
+        b = os.path.join(ORIG, os.path.basename(p))
+        if not os.path.exists(b):
+            shutil.copy2(p, b)
+    return os.path.join(ORIG, os.path.basename(EXE)), os.path.join(ORIG, os.path.basename(OLD_ARC))
+
+
+def build():
+    exe0, arc0 = ensure_backup()
+    cfg = {int(k): v for k, v in json.load(open(CFG, encoding='utf-8')).items()}
+    g = s12map.Game()                      # 표는 현재 exe 에서 읽지만 아래에서 원본 기준으로 다시 읽는다
+    s12map.EXE = exe0
+    g = s12map.Game()
+
+    # --- 1. 아카이브: 원본 엔트리 + 새 엔트리 ---
+    if not OUT and os.path.getsize(OLD_ARC) != os.path.getsize(arc0):
+        shutil.copy2(arc0, OLD_ARC)         # 예전 빌드가 건드린 DLC 아카이브를 원본으로
+    a = b'LINK' + struct.pack('<3I', 0, 1, 0)
+    n0 = 0
+    blobs = []
+    newid = {}                              # (변형, 종류) -> 전역 ID
+    for v, c in sorted(cfg.items()):
+        assert 0 <= v < 45, '야전 변형(0~44)만 지원'
+        src = source_ids(g, c.get('clone', v))
+        for t in TYPES:
+            if t == 'Color' and t in c:
+                im = Image.open(os.path.join(HERE, c[t]))
+                assert im.size == (s12map.W, s12map.H), im.size
+                data = s12map.img_to_rgb565(im)
+            elif t in c:
+                data = open(os.path.join(HERE, c[t]), 'rb').read()
+            else:
+                assert src[t] is not None, '%s 파일을 따로 줘야 합니다(변형 %d)' % (t, v)
+                data = g.read(src[t])
+            newid[v, t] = ARC_BASE + len(blobs)
+            blobs.append(data)
+    nreal = len(blobs)
+    blobs += [b''] * (NPAD - len(blobs))
+    hdr = 16 + 8 * len(blobs)
+    out, tab, pos = [], [], (hdr + 15) & ~15
+    pad0 = pos - hdr
+    for b in blobs:
+        tab.append((pos, len(b)))
+        p = (-len(b)) & 15
+        out.append(b + b'\0' * p)
+        pos += len(b) + p
+    with open(ARC, 'wb') as f:
+        f.write(a[:4] + struct.pack('<I', len(blobs)) + a[8:16])
+        f.write(b''.join(struct.pack('<II', *t) for t in tab) + b'\0' * pad0)
+        for b in out:
+            f.write(b)
+
+    # --- 2. exe: 원본에서 다시 패치 ---
+    pe = s12map.PE(exe0)
+    d = bytearray(pe.d)
+
+    def put(va, data):
+        o = pe.va2off(va)
+        d[o:o + len(data)] = data
+
+    put(VA_BASE_END, struct.pack('<I', 0x10000))
+    put(VA_BASE16, struct.pack('<I', ARC_BASE))
+    put(CAVE + 0xf00, os.path.basename(ARC).encode() + bytes(1))
+    put(VA_NAMEPTR16, struct.pack('<I', CAVE + 0xf00))
+    # 열기/읽기 함수의 «ID >= 0x713 이면 실패»(jae) 를 «ID == 0x713 이면 실패»(je) 로
+    for va, old, new in ((0x548df9, '73', '74'), (0x548e96, '0f83', '0f84'), (0x548f5c, '73', '74'), (0x548fc3, '73', '74')):
+        o = pe.va2off(va)
+        assert bytes(d[o:o + len(old) // 2]).hex() == old, hex(va)
+        put(va, bytes.fromhex(new))
+    for (v, t), i in newid.items():
+        if t in VA_TBL:
+            put(VA_TBL[t] + 4 * v, struct.pack('<I', i))
+
+    # 대전맵을 복제한 변형은 기본맵번호도 대전맵 번호로(맵별 하드코딩 분기가 대전맵과 같아지게). 파일 고르기는 전부 덮어쓰기 표가 맡는다
+    for v, c in cfg.items():
+        b = c.get('fbase', cf_num(c.get('clone', v)))
+        if b:
+            put(VA_BASETBL + 4 * v, struct.pack('<I', b))
+    # 전장 확인 화면의 거점 아이콘 사각형(변형별 덮어쓰기): 표 CAVE+0x900, 자료 CAVE+0x1800~
+    ICT, ICD = CAVE + 0x900, CAVE + 0x1800
+    for k, (v, c) in enumerate(sorted((v, c) for v, c in cfg.items() if 'Icons' in c)):
+        assert k < 10 and len(c['Icons']) == 48
+        put(ICD + 192 * k, struct.pack('<48i', *c['Icons']))
+        put(ICT + 4 * v, struct.pack('<I', ICD + 192 * k))
+
+    # 케이브 앞쪽 = 덮어쓰기 표(0 이면 원래 계산), 뒤쪽 = 코드
+    T = {'CellDepth': CAVE, 'Bmp2World': CAVE + 0x100, 'Stage': CAVE + 0x200, 'MapInfo': CAVE + 0x300,
+         'ObjS12': CAVE + 0x400, 'ObjLZP': CAVE + 0x500, 'G3': CAVE + 0x600}
+    G3 = {'GFlat': 0, 'GStairs': 1, 'Grids': 2}
+    for (v, t), i in newid.items():
+        if t in G3:
+            put(T['G3'] + 4 * (3 * v + G3[t]), struct.pack('<I', i))
+        elif t in T:
+            put(T[t] + 4 * v, struct.pack('<I', i))
+    CODE = CAVE + 0x1000
+    asm = f'''
+    cd:  mov edx, [eax*4 + {T['CellDepth']}]
+         test edx, edx
+         jz cd0
+         mov eax, edx
+         ret
+    cd0: cmp eax, 0xe
+         jne cd1
+         mov eax, 0x218
+         ret
+    cd1: mov eax, [eax*4 + {VA_BASETBL}]
+         add eax, 0x3c3
+         ret
+    bw:  mov edx, [eax*4 + {T['Bmp2World']}]
+         test edx, edx
+         jz bw0
+         mov eax, edx
+         ret
+    bw0: cmp eax, 0xe
+         jne bw1
+         mov eax, 0x217
+         ret
+    bw1: mov eax, [eax*4 + {VA_BASETBL}]
+         add eax, 0x2d0
+         ret
+    st:  mov edx, [eax*4 + {T['Stage']}]
+         test edx, edx
+         jz st0
+         mov eax, edx
+         ret
+    st0: cmp eax, 0xe
+         jne st1
+         mov eax, 0x212
+         ret
+    st1: mov eax, [eax*4 + {VA_BASETBL}]
+         add eax, 0x45c
+         ret
+    g3:  lea ecx, [eax + eax*2]
+         add ecx, edx
+         mov ecx, [ecx*4 + {T['G3']}]
+         test ecx, ecx
+         jz g30
+         mov eax, ecx
+         push 0x4311c1
+         ret
+    g30: cmp eax, 0xe
+         jne g31
+         push 0x4311a8
+         ret
+    g31: push 0x4311cf
+         ret
+    mi:  mov ebx, [ecx*4 + {T['MapInfo'] + 0xb4}]
+         test ebx, ebx
+         jnz mi1
+         mov ebx, [eax*4 + {VA_INFOTBL}]
+    mi1: push 0x43e6f4
+         ret
+    os:  mov eax, [ebx*4 + {T['ObjS12']}]
+         test eax, eax
+         jnz os1
+         mov eax, [ebx*4 + {VA_BASETBL}]
+         add eax, 0x6b2
+    os1: push 0x438417
+         ret
+    ol:  push ecx
+         mov ecx, [eax*4 + {T['ObjLZP']}]
+         test ecx, ecx
+         jz ol0
+         mov eax, ecx
+         pop ecx
+         push 0x43898b
+         ret
+    ol0: pop ecx
+         mov eax, [eax*4 + {VA_BASETBL}]
+         add eax, 0x697
+         push 0x43898b
+         ret
+    of:  mov ecx, [eax*4 + {T['ObjS12']}]
+         test ecx, ecx
+         jz of0
+         mov eax, ecx
+         ret
+    of0: mov eax, [eax*4 + {VA_BASETBL}]
+         add eax, 0x6b2
+         ret
+    gh:  mov eax, [ebp - 4]
+         mov ecx, [eax]
+         add eax, 4
+         mov [ebp - 4], eax
+         test ecx, ecx
+         jg gh1
+         mov ecx, [ebp + 8]
+         mov ecx, [ecx + 0x54e8]
+    gh1: mov [esi + 0x5c], ecx
+         push 0x441043
+         ret
+    ic:  mov eax, [ebx + 0x1e0]
+         cmp eax, 0x2d
+         jae ic0
+         mov ecx, [eax*4 + {ICT}]
+         test ecx, ecx
+         jz ic0
+         push 0x49742d
+         ret
+    ic0: push 0x497408
+         ret
+    '''
+    ks = Ks(KS_ARCH_X86, KS_MODE_32)
+    # 라벨 주소를 얻으려고 라벨마다 따로 어셈블한다
+    code, labels, cur = b'', {}, None
+    blocks, name = {}, None
+    for line in asm.strip().splitlines():
+        s = line.strip()
+        head = s.split(':')[0]
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic'):
+            name = head
+            blocks[name] = []
+        blocks[name].append(s)
+    for name, lines in blocks.items():
+        labels[name] = CODE + len(code)
+        enc, _ = ks.asm('\n'.join(lines), labels[name])
+        code += bytes(enc) + b'\xcc' * 4
+    put(CODE, code)
+
+    def jmp(site, target, size):
+        rel = target - (site + 5)
+        put(site, b'\xe9' + struct.pack('<i', rel) + b'\x90' * (size - 5))
+
+    sites = [(0x43122c, 'cd', 5, '83f80e7506'), (0x43128c, 'bw', 5, '83f80e7506'), (0x4312ec, 'st', 5, '83f80e7506'),
+             (0x4311a3, 'g3', 5, '83f80e7527'), (0x43e6ed, 'mi', 7, '8b1c85987be301'),
+             (0x43840b, 'os', 7, '8b049dd860e301'), (0x43897f, 'ol', 7, '8b0485d860e301'),
+             (0x49c0c5, 'of', 7, '8b0485d860e301'),
+             # 보조 성문 체력: 전투 설정의 칸이 비어 있으면(성문을 늘린 맵) 첫 보조 성문 값을 쓴다
+             (0x441035, 'gh', 14, '8b45fc8b0883c004894e5c8945fc'),
+             (0x497402, 'ic', 6, '8b83e0010000')]
+    for site, lab, size, expect in sites:
+        o = pe.va2off(site)
+        assert bytes(d[o:o + size]).hex() == expect, hex(site)
+        jmp(site, labels[lab], size)
+    o = pe.va2off(CAVE)
+    assert not any(pe.d[o:o + 0x2000]), '케이브 자리가 비어 있지 않음'
+    open(os.path.join(OUT, os.path.basename(EXE)) if OUT else EXE, 'wb').write(d)
+
+    sys.stdout.reconfigure(encoding='utf-8')
+    print('새 아카이브 %s: 파일 %d개, 크기 %.1f MB' % (os.path.basename(ARC), nreal, os.path.getsize(ARC) / 2**20))
+    for v in sorted(cfg):
+        print('변형 %d(%s) <- %s:' % (v, s12map.NAMES[v], cfg[v].get('clone', v)), ' '.join('%s=%x' % (t, newid[v, t]) for t in TYPES))
+    print('exe 패치 완료, 케이브 코드 %d 바이트' % len(code))
+
+
+def revert():
+    for p in (EXE, OLD_ARC):
+        b = os.path.join(ORIG, os.path.basename(p))
+        if os.path.exists(b):
+            shutil.copy2(b, p)
+    if os.path.exists(ARC):
+        os.remove(ARC)
+    sys.stdout.reconfigure(encoding='utf-8')
+    print('원본으로 되돌림')
+
+
+if __name__ == '__main__':
+    {'build': build, 'revert': revert}[sys.argv[1]]()

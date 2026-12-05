@@ -1,0 +1,7 @@
+backup/
+export/
+release/
+preview/
+newmaps.json
+__pycache__/
+*.pyc
