@@ -4,13 +4,14 @@
 import json, struct
 import aidump, newmap
 
-def P(k, x=None, y=None, L=None, pri=None, atk=None, fl=None, f30=None, f34=None):
-    """지점 k 를 고친다. L/pri/atk 는 {층: 값}"""
+def P(k, x=None, y=None, L=None, pri=None, atk=None, fl=None, f30=None, f34=None, nx=None, f2c=None):
+    """지점 k 를 고친다. L/pri/atk 는 {층: 값}, nx 는 {경로: 순번}"""
     def ed(r):
         if x is not None: struct.pack_into('<2i', r, 0, x, y)
-        for off, dd in ((8, L), (0x10, pri), (0x18, atk)):
+        for off, dd in ((8, L), (0x10, pri), (0x18, atk), (0x20, nx)):
             for layer, val in (dd or {}).items(): r[off + layer] = val
         if fl is not None: struct.pack_into('<i', r, 0x28, fl)
+        if f2c is not None: struct.pack_into('<i', r, 0x2c, f2c)
         if f30 is not None: struct.pack_into('<i', r, 0x30, f30)
         if f34 is not None: struct.pack_into('<i', r, 0x34, f34)
     return k, ed
@@ -32,6 +33,18 @@ PLANS = {
     9: [P(1, fl=0x20), P(4, fl=0x20), P(6, fl=0x20), P(7, L={2: 1}, atk={2: 1}, fl=0x20),
         # 추가 칸 시험: 북서 진(지점 4)과 남쪽 진(지점 7)을 늘어난 칸 10·9 로 옮긴다. AI 가 이 두 진을 전처럼 공략하면 추가 칸이 동작하는 것.
         MV(4, 10), MV(7, 9)],
+    # 북평(← 장안②, 관문판 edit_v41.py). 성의 옆문(성문 2, 지점 3)을 없애고 관문 둘을 넣었다: 성문 2 = 남쪽 (36,91), 성문 3 = 서쪽 (36,66).
+    # 층은 0~6(7번 칸은 층이 아님). 공격 측 전선은 «뚫린 지점이 하나라도 있는 층»까지 안으로 들어온다(0x4281c0) → 한 층에서 하나만 뚫려도 다음 층으로.
+    #  - 가장 바깥 층 6: 원래 병법진(5)·남동 강화진(6)·북서 강화진(8) → 남쪽 관문 2 · 서쪽 관문 2 · 북서 강화진 1(관문을 안 거치는 북쪽 길).
+    #    병법진·남동 강화진은 관문 뒤라 층 6 에서 빼고 층 5 부터.
+    #  - 지점 3(옆문) → 남쪽 관문, 추가 칸 9 → 서쪽 관문. 표시는 바깥 성문의 통례 0x10ca, 서향(0). 관문을 넘은 뒤의 연계 지점: 남쪽 → 6, 서쪽 → 5.
+    #  - 남동 강화진(6)의 연계 지점 3(옆문) → 1(안쪽 성문: 옆문 자리가 열려 있다).
+    #  - 경로: 0 = …병법진-남쪽 관문-공격 본진, 2·5 = …병법진-서쪽 관문-공격 본진, 3 = 수비 본진-안쪽 성문-남동 강화진-남쪽 관문-공격 본진. 1·4(북쪽 길)는 그대로.
+    1: [P(3, 100, 155, L={2: 0, 3: 0, 6: 2}, atk={3: 0, 6: 1}, fl=0x10ca, f30=6, f34=0, nx={3: 4, 5: 0, 0: 5}),
+        P(9, 100, 130, L={6: 2}, atk={6: 1}, fl=0x10ca, f2c=255, f30=5, f34=0, nx={2: 7, 5: 5}),
+        P(5, L={6: 0}, pri={6: 0}, atk={6: 0}, nx={5: 4}),
+        P(6, L={6: 0}, atk={6: 0}, f30=1, nx={3: 3, 5: 3}),
+        P(15, nx={0: 6, 2: 8})],
 }
 
 def main():
