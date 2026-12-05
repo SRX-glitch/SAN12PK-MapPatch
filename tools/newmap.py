@@ -128,6 +128,16 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         if 'MainGate' in c:
             put(MG + v, bytes([c['MainGate'] + 1]))
 
+    # AI 자료: 0x426d30 이 파일 0x29a(4B)·0x29b(600B)를 «기본맵번호-1 (+대전이면 27)» 번째로 읽는다(맵별 AI 자료 32벌).
+    # 대전맵을 복제한 도시 변형은 기본맵번호가 대전맵 번호(1~5)라 엉뚱하게 bf01~05 의 AI 자료를 읽게 된다 → 변형별로 번호를 직접 지정.
+    # 표 CAVE+0xaf0 (변형별 1B, 번호+1). cfg "AiMap" 으로 강제 가능.
+    AIX = cave + 0xaf0
+    for v, c in cfg.items():
+        b = cf_num(c.get('clone', v))
+        k = c.get('AiMap', 27 + b - 1 if b else None)
+        if k is not None:
+            put(AIX + v, bytes([k + 1]))
+
     # 케이브 앞쪽 = 덮어쓰기 표(0 이면 원래 계산), 뒤쪽 = 코드
     T = {'CellDepth': cave, 'Bmp2World': cave + 0x100, 'Stage': cave + 0x200, 'MapInfo': cave + 0x300,
          'ObjS12': cave + 0x400, 'ObjLZP': cave + 0x500, 'G3': cave + 0x600}
@@ -278,6 +288,17 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     mg0: cmp [edi + 0x77894], eax
          push {C(0x43a2c0)}
          ret
+    ai:  lea esi, [ecx + eax]
+         mov eax, [ebp + 0xc]
+         cmp eax, 0x2d
+         jae ai0
+         movzx eax, byte ptr [eax + {AIX}]
+         test eax, eax
+         je ai0
+         lea esi, [eax - 1]
+    ai0: mov eax, 0x29a
+         push {C(0x426edb)}
+         ret
     mh:  mov eax, [edx + 0x54f4]
          test eax, eax
          jg mh1
@@ -293,7 +314,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'mg', 'mh'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'mg', 'mh', 'ai'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -316,7 +337,8 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              (0x497402, 'ic', 6, '8b83e0010000'),
              (0x43a56e, 'kt', 8, '8d4bd3b809000000'),
              (0x43a2ba, 'mg', 6, '398794780700'),
-             (0x44102a, 'mh', 9, '8b82f454000089465c')]
+             (0x44102a, 'mh', 9, '8b82f454000089465c'),
+             (0x426ed3, 'ai', 8, '8d3401b89a020000')]
     for site, lab, size, expect in sites:
         site = C(site)
         if is_ref:
