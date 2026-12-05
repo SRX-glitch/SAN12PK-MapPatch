@@ -15,7 +15,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.argv, _argv = [sys.argv[0]], sys.argv
-import s12map
+import s12map, exemap
 sys.argv = _argv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,7 +38,8 @@ VA_BASE_END = 0x1e34e44     # 시작번호 표의 끝값(0x713) — 늘려야 �
 VA_BASETBL = 0x1e360d8      # 변형 -> 기본맵번호
 VA_TBL = {'Color': 0x1e361a0, 'XY': 0x1e36268, 'Z': 0x1e36330, 'MiniMap': 0x1e363f8, 'MidMap': 0x1e364b0}
 VA_INFOTBL = 0x1e37b98
-CAVE = 0x37556000           # .yingxue 끝쪽 빈 공간
+CAVE = 0x37556000           # .yingxue 끝쪽 빈 공간 (와룡패치 exe). 그 구역이 없는 판은 새 구역을 덧붙인다
+REF_EXE = 'San12PK CostModZ.exe'   # 아래 주소 상수들의 기준이 되는 판
 TYPES = ['Color', 'XY', 'Z', 'MiniMap', 'MidMap', 'MapInfo', 'Stage', 'CellDepth', 'Bmp2World',
          'GFlat', 'GStairs', 'Grids', 'ObjS12', 'ObjLZP']
 HOOKED = ['CellDepth', 'Bmp2World', 'Stage', 'GFlat', 'GStairs', 'Grids', 'MapInfo', 'ObjS12', 'ObjLZP']
@@ -127,47 +128,86 @@ def build():
 
     # --- 2. exe: 원본에서 다시 패치 ---
     pe = s12map.PE(exe0)
+    ref = s12map.PE(os.path.join(ORIG, REF_EXE))
+    is_ref = pe.d == ref.d
+    cave = CAVE
+    if not pe.sec('.yingxue'):
+        # 케이브로 쓸 구역이 없는 판(일본판): 실행 가능한 새 구역 0x2000 을 덧붙인다(뒤에 붙은 서명은 떼어 낸다)
+        d0 = bytearray(pe.d)
+        e = struct.unpack_from('<I', d0, 0x3c)[0]
+        ns, osz = struct.unpack_from('<H', d0, e + 6)[0], struct.unpack_from('<H', d0, e + 20)[0]
+        opt = e + 24
+        tab = opt + osz
+        assert tab + 40 * (ns + 1) <= min(x[3] for x in pe.secs), '구역 표에 빈 칸이 없음'
+        name, va, vs, ra, rs = pe.secs[-1]
+        nva, nra = (va + vs + 0xfff) & ~0xfff, (ra + rs + 0x1ff) & ~0x1ff
+        d0[tab + 40 * ns:tab + 40 * ns + 40] = b'.s12map' + bytes(1) + struct.pack('<IIII', 0x2000, nva, 0x2000, nra) + bytes(12) + struct.pack('<I', 0x60000020)
+        struct.pack_into('<H', d0, e + 6, ns + 1)
+        struct.pack_into('<I', d0, opt + 56, nva + 0x2000)          # SizeOfImage
+        struct.pack_into('<II', d0, opt + 96 + 8 * 4, 0, 0)         # 서명 디렉터리 비움
+        struct.pack_into('<I', d0, opt + 64, 0)                     # 체크섬
+        d0 = d0[:nra] + bytes(0x2000)
+        tmp = os.path.join(OUT or ORIG, '_tmp_' + os.path.basename(EXE))
+        open(tmp, 'wb').write(d0)
+        pe = s12map.PE(tmp)
+        os.remove(tmp)
+        cave = pe.base + nva
+    M = exemap.Mapper(ref, s12map.PE(exe0))
+    C = M.code                                 # 기준판 코드 주소 -> 이 판의 주소
+    # 자료 표의 주소는 내용으로 찾은 위치에서 계산(기준판에서는 상수와 같아야 한다)
+    n_arc = len(g.arch)
+    va_names = pe.off2va(g.off_names)
+    va_base = va_names + 4 * n_arc + 4
+    P = dict(NAMEPTR16=va_names + 64, BASE16=va_base + 64, BASE_END=va_base + 68,
+             BASETBL=pe.off2va(g.off_tbl - 180), INFOTBL=pe.off2va(g.off_info),
+             Color=pe.off2va(g.off_tbl) + 20, XY=pe.off2va(g.off_tbl) + 220, Z=pe.off2va(g.off_tbl) + 420,
+             MiniMap=pe.off2va(g.off_tbl) + 620, MidMap=pe.off2va(g.off_tbl + 804))
+    if is_ref:
+        assert (P['NAMEPTR16'], P['BASE16'], P['BASE_END'], P['BASETBL'], P['INFOTBL']) ==             (VA_NAMEPTR16, VA_BASE16, VA_BASE_END, VA_BASETBL, VA_INFOTBL) and all(P[k] == VA_TBL[k] for k in VA_TBL), P
+    assert n_arc == 17 and g.arch[16].startswith('resfiles_spitem0'), g.arch
     d = bytearray(pe.d)
 
     def put(va, data):
         o = pe.va2off(va)
         d[o:o + len(data)] = data
 
-    put(VA_BASE_END, struct.pack('<I', 0x10000))
-    put(VA_BASE16, struct.pack('<I', ARC_BASE))
-    put(CAVE + 0xf00, os.path.basename(ARC).encode() + bytes(1))
-    put(VA_NAMEPTR16, struct.pack('<I', CAVE + 0xf00))
+    put(P['BASE_END'], struct.pack('<I', 0x10000))
+    put(P['BASE16'], struct.pack('<I', ARC_BASE))
+    put(cave + 0xf00, os.path.basename(ARC).encode() + bytes(1))
+    put(P['NAMEPTR16'], struct.pack('<I', cave + 0xf00))
     # 열기/읽기 함수의 «ID >= 0x713 이면 실패»(jae) 를 «ID == 0x713 이면 실패»(je) 로
     for va, old, new in ((0x548df9, '73', '74'), (0x548e96, '0f83', '0f84'), (0x548f5c, '73', '74'), (0x548fc3, '73', '74')):
+        va = C(va)
         o = pe.va2off(va)
         assert bytes(d[o:o + len(old) // 2]).hex() == old, hex(va)
         put(va, bytes.fromhex(new))
     for (v, t), i in newid.items():
         if t in VA_TBL:
-            put(VA_TBL[t] + 4 * v, struct.pack('<I', i))
+            put(P[t] + 4 * v, struct.pack('<I', i))
 
     # 대전맵을 복제한 변형은 기본맵번호도 대전맵 번호로(맵별 하드코딩 분기가 대전맵과 같아지게). 파일 고르기는 전부 덮어쓰기 표가 맡는다
     for v, c in cfg.items():
         b = c.get('fbase', cf_num(c.get('clone', v)))
         if b:
-            put(VA_BASETBL + 4 * v, struct.pack('<I', b))
+            put(P['BASETBL'] + 4 * v, struct.pack('<I', b))
     # 전장 확인 화면의 거점 아이콘 사각형(변형별 덮어쓰기): 표 CAVE+0x900, 자료 CAVE+0x1800~
-    ICT, ICD = CAVE + 0x900, CAVE + 0x1800
+    ICT, ICD = cave + 0x900, cave + 0x1800
     for k, (v, c) in enumerate(sorted((v, c) for v, c in cfg.items() if 'Icons' in c)):
         assert k < 10 and len(c['Icons']) == 48
         put(ICD + 192 * k, struct.pack('<48i', *c['Icons']))
         put(ICT + 4 * v, struct.pack('<I', ICD + 192 * k))
 
     # 케이브 앞쪽 = 덮어쓰기 표(0 이면 원래 계산), 뒤쪽 = 코드
-    T = {'CellDepth': CAVE, 'Bmp2World': CAVE + 0x100, 'Stage': CAVE + 0x200, 'MapInfo': CAVE + 0x300,
-         'ObjS12': CAVE + 0x400, 'ObjLZP': CAVE + 0x500, 'G3': CAVE + 0x600}
+    T = {'CellDepth': cave, 'Bmp2World': cave + 0x100, 'Stage': cave + 0x200, 'MapInfo': cave + 0x300,
+         'ObjS12': cave + 0x400, 'ObjLZP': cave + 0x500, 'G3': cave + 0x600}
+    VA_BASETBL_, VA_INFOTBL_ = P['BASETBL'], P['INFOTBL']
     G3 = {'GFlat': 0, 'GStairs': 1, 'Grids': 2}
     for (v, t), i in newid.items():
         if t in G3:
             put(T['G3'] + 4 * (3 * v + G3[t]), struct.pack('<I', i))
         elif t in T:
             put(T[t] + 4 * v, struct.pack('<I', i))
-    CODE = CAVE + 0x1000
+    CODE = cave + 0x1000
     asm = f'''
     cd:  mov edx, [eax*4 + {T['CellDepth']}]
          test edx, edx
@@ -178,7 +218,7 @@ def build():
          jne cd1
          mov eax, 0x218
          ret
-    cd1: mov eax, [eax*4 + {VA_BASETBL}]
+    cd1: mov eax, [eax*4 + {VA_BASETBL_}]
          add eax, 0x3c3
          ret
     bw:  mov edx, [eax*4 + {T['Bmp2World']}]
@@ -190,7 +230,7 @@ def build():
          jne bw1
          mov eax, 0x217
          ret
-    bw1: mov eax, [eax*4 + {VA_BASETBL}]
+    bw1: mov eax, [eax*4 + {VA_BASETBL_}]
          add eax, 0x2d0
          ret
     st:  mov edx, [eax*4 + {T['Stage']}]
@@ -202,7 +242,7 @@ def build():
          jne st1
          mov eax, 0x212
          ret
-    st1: mov eax, [eax*4 + {VA_BASETBL}]
+    st1: mov eax, [eax*4 + {VA_BASETBL_}]
          add eax, 0x45c
          ret
     g3:  lea ecx, [eax + eax*2]
@@ -211,26 +251,26 @@ def build():
          test ecx, ecx
          jz g30
          mov eax, ecx
-         push 0x4311c1
+         push {C(0x4311c1)}
          ret
     g30: cmp eax, 0xe
          jne g31
-         push 0x4311a8
+         push {C(0x4311a8)}
          ret
-    g31: push 0x4311cf
+    g31: push {C(0x4311cf)}
          ret
     mi:  mov ebx, [ecx*4 + {T['MapInfo'] + 0xb4}]
          test ebx, ebx
          jnz mi1
-         mov ebx, [eax*4 + {VA_INFOTBL}]
-    mi1: push 0x43e6f4
+         mov ebx, [eax*4 + {VA_INFOTBL_}]
+    mi1: push {C(0x43e6f4)}
          ret
     os:  mov eax, [ebx*4 + {T['ObjS12']}]
          test eax, eax
          jnz os1
-         mov eax, [ebx*4 + {VA_BASETBL}]
+         mov eax, [ebx*4 + {VA_BASETBL_}]
          add eax, 0x6b2
-    os1: push 0x438417
+    os1: push {C(0x438417)}
          ret
     ol:  push ecx
          mov ecx, [eax*4 + {T['ObjLZP']}]
@@ -238,19 +278,19 @@ def build():
          jz ol0
          mov eax, ecx
          pop ecx
-         push 0x43898b
+         push {C(0x43898b)}
          ret
     ol0: pop ecx
-         mov eax, [eax*4 + {VA_BASETBL}]
+         mov eax, [eax*4 + {VA_BASETBL_}]
          add eax, 0x697
-         push 0x43898b
+         push {C(0x43898b)}
          ret
     of:  mov ecx, [eax*4 + {T['ObjS12']}]
          test ecx, ecx
          jz of0
          mov eax, ecx
          ret
-    of0: mov eax, [eax*4 + {VA_BASETBL}]
+    of0: mov eax, [eax*4 + {VA_BASETBL_}]
          add eax, 0x6b2
          ret
     gh:  mov eax, [ebp - 4]
@@ -262,7 +302,7 @@ def build():
          mov ecx, [ebp + 8]
          mov ecx, [ecx + 0x54e8]
     gh1: mov [esi + 0x5c], ecx
-         push 0x441043
+         push {C(0x441043)}
          ret
     ic:  mov eax, [ebx + 0x1e0]
          cmp eax, 0x2d
@@ -270,9 +310,9 @@ def build():
          mov ecx, [eax*4 + {ICT}]
          test ecx, ecx
          jz ic0
-         push 0x49742d
+         push {C(0x49742d)}
          ret
-    ic0: push 0x497408
+    ic0: push {C(0x497408)}
          ret
     '''
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
@@ -304,10 +344,12 @@ def build():
              (0x441035, 'gh', 14, '8b45fc8b0883c004894e5c8945fc'),
              (0x497402, 'ic', 6, '8b83e0010000')]
     for site, lab, size, expect in sites:
+        site = C(site)
         o = pe.va2off(site)
-        assert bytes(d[o:o + size]).hex() == expect, hex(site)
+        if is_ref:
+            assert bytes(d[o:o + size]).hex() == expect, hex(site)
         jmp(site, labels[lab], size)
-    o = pe.va2off(CAVE)
+    o = pe.va2off(cave)
     assert not any(pe.d[o:o + 0x2000]), '케이브 자리가 비어 있지 않음'
     open(os.path.join(OUT, os.path.basename(EXE)) if OUT else EXE, 'wb').write(d)
 

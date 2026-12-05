@@ -16,7 +16,7 @@ from pe import PE
 
 sys.stdout.reconfigure(encoding='utf-8')
 ROOT = os.environ.get('SAN12_DIR', 'D:/SteamLibrary/steamapps/common/San12WPK')
-EXE = os.path.join(ROOT, 'San12PK CostModZ.exe')
+EXE = os.path.join(ROOT, os.environ.get('SAN12_EXE', 'San12PK CostModZ.exe'))   # 일본판은 San12PK.exe
 W, H = 3072, 2688          # 전투맵 원화 크기 (RGB565)
 NFIELD, NCF = 45, 5
 NAMES = ('양평 북평 계 남피 평원 업 진양 북해 하비 소패 복양 진류 허창 여남 낙양 장안 천수 서량 수춘 여강 건업 오 회계 시상 완 '
@@ -47,9 +47,11 @@ class Game:
             s.tbl[name] = list(a[5:]) + list(a[:5])
         s.fbase = list(struct.unpack_from('<45I', d, c - 180)) + [1, 2, 3, 4, 5]
         mid = c + 800 + 4
+        s.off_names, s.off_tbl = t, c          # 아카이브 이름 포인터 표 / 변형별 표의 파일 오프셋
         s.tbl['MidMap'] = list(struct.unpack_from('<45I', d, mid)) + [None] * 5
         m = d.find(struct.pack('<4I', 0x373, 0x374, 0x375, 0x376))
         info = struct.unpack_from('<32I', d, m)
+        s.off_info = m
         s.tbl['MapInfo'] = [info[s.fbase[v] - 1] if v < 45 else info[27 + v - 45] for v in range(50)]
 
     def locate(s, fid):
