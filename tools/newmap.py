@@ -158,8 +158,9 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
 
     # 성벽 위 수비 자리 덧붙이기(시험용, ANALYSIS 55절): 게임은 성문 지점 ±6~16칸의 윗면만 «성벽 위 수비 자리»로 등록한다(0x427478~).
     # cfg "WallSlots": [[칸 x, 칸 y, 지점 번호], ...] → 등록이 끝난 뒤 그 칸들을 덧붙인다(배열 용량 = 성문 표시 0x40/0x80 수 × 3 을 넘기지 않는 만큼만).
-    # 표 CAVE+0x700 (변형별 포인터), 목록 CAVE+0x1780~0x17ff (x+64, y+64, 지점 번호 각 4B, x=0 으로 끝)
-    WST, WSD = cave + 0x700, cave + 0x1780
+    # 표 CAVE+0x1540 (변형별 포인터), 목록 CAVE+0x1780~0x17ff (x+64, y+64, 지점 번호 각 4B, x=0 으로 끝)
+    # ⛔ CAVE+0x600~0x81c 는 G3 표(변형당 3칸)다 — v0.30 은 이 표를 0x700 에 두어 겹쳤고, 계 등 22개 맵에서 전투 진입 때 튕겼다(57절).
+    WST, WSD = cave + 0x1540, cave + 0x1780           # 표 0x1540~0x15f4 (코드는 0x1000~0x1540 안에 들어야 한다)
     wsn = 0
     for v, c in sorted(cfg.items()):
         if c.get('WallSlots'):
@@ -548,6 +549,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         labels[name] = CODE + len(code)
         enc, _ = ks.asm('\n'.join(lines), labels[name])
         code += bytes(enc) + b'\xcc' * 4
+    assert len(code) <= 0x540, '케이브 코드가 WallSlots 표(CAVE+0x1540)를 침범'
     put(CODE, code)
 
     def jmp(site, target, size):
