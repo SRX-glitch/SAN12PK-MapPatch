@@ -299,6 +299,20 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          mov eax, 9
          push {C(0x43a576)}
          ret
+    fh:  mov eax, [ebp - 0xc]
+         mov edx, [eax]
+         test edx, edx
+         jg fh1
+         mov ecx, [ebx + 0x3c]
+         cmp ecx, 0x2d
+         jae fh1
+         cmp dword ptr [ecx*4 + {KT}], 0
+         je fh1
+         mov ecx, [ebp + 8]
+         mov edx, [ecx + 0x54f8]
+    fh1: add eax, 4
+         push {C(0x4410f8)}
+         ret
     k2:  cmp edi, 0x2d
          jae k20
          mov eax, [edi*4 + {KT}]
@@ -431,7 +445,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'k2', 'mg', 'mh', 'ai', 'ap', 'ng', 'ne', 'n9', 'nf'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'fh', 'k2', 'mg', 'mh', 'ai', 'ap', 'ng', 'ne', 'n9', 'nf'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -455,6 +469,10 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              (0x43a56e, 'kt', 8, '8d4bd3b809000000'),
              # 전장 확인 화면도 거점 종류(0x29d)를 변형 번호로 읽는다 — 같은 덮어쓰기 표를 쓰게 한다
              (0x49730b, 'k2', 8, '8d75ace81d1d0b00'),
+             # 강화진(종류 6~8) 내구: 전투 설정의 배열 [+0x54f8~] 을 «만난 순서대로» 하나씩 쓴다(0x4410f0). 배열은 원래 도시의
+             # 강화진 수만큼만 차 있어서, 강화진이 더 많은 맵을 넣으면 뒤쪽 강화진이 내구 0(파괴 그림)으로 시작한다
+             # → 거점 종류를 덮어쓴 변형에서 빈 칸이면 첫 칸 값을 쓴다
+             (0x4410f0, 'fh', 8, '8b45f48b1083c004'),
              (0x43a2ba, 'mg', 6, '398794780700'),
              (0x44102a, 'mh', 9, '8b82f454000089465c'),
              (0x426ed3, 'ai', 8, '8d3401b89a020000'),
