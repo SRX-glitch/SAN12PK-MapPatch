@@ -78,6 +78,96 @@ public static class S12Patch
         return o;
     }
 
+    static byte[] LzpUnpack(byte[] b)
+    {
+        int size = (int)BitConverter.ToUInt32(b, 8), o = 0, i = 16;
+        byte[] d = new byte[size];
+        while (true)
+        {
+            int c = b[i++];
+            if (c == 0) break;
+            if ((c & 0x80) != 0)
+            {
+                int dist = (((c & 7) << 8) | b[i++]) + 1, n = ((c >> 3) & 15) + 3;
+                for (int k = 0; k < n; k++) { d[o] = d[o - dist]; o++; }
+            }
+            else if ((c & 0x40) != 0)
+            {
+                int n = (((c & 0x3f) << 8) | b[i]) + 4; byte v = b[i + 1]; i += 2;
+                for (int k = 0; k < n; k++) d[o++] = v;
+            }
+            else { Buffer.BlockCopy(b, i, d, o, c); o += c; i += c; }
+        }
+        if (o != size) throw new Exception("스프라이트 파일 해제 실패");
+        return d;
+    }
+
+    static byte[] LzpLit(byte[] d)
+    {
+        MemoryStream m = new MemoryStream();
+        m.Write(new byte[] { 0x4c, 0x5a, 0x50, 0x32 }, 0, 4);
+        m.Write(BitConverter.GetBytes(1.01f), 0, 4);
+        m.Write(BitConverter.GetBytes((uint)d.Length), 0, 4);
+        m.Write(new byte[4], 0, 4);
+        for (int k = 0; k < d.Length; k += 63)
+        {
+            int n = Math.Min(63, d.Length - k);
+            m.WriteByte((byte)n);
+            m.Write(d, k, n);
+        }
+        m.WriteByte(0);
+        byte[] o = m.ToArray();
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)(o.Length - 16)), 0, o, 12, 4);
+        return o;
+    }
+
+    // 원본 해제본의 구간·다른 맵 스프라이트 파일의 구간(깊이 상수 더하기)·글자 그대로를 이어 붙여 새 스프라이트 파일을 만든다
+    static byte[] LzpMix(string game, byte[] b, byte[] r)
+    {
+        List<byte[]> src = new List<byte[]>();
+        src.Add(LzpUnpack(b));
+        int i = 0, ns = r[i++];
+        for (int k = 0; k < ns; k++)
+        {
+            int nl = r[i++];
+            string arc = System.Text.Encoding.ASCII.GetString(r, i, nl); i += nl;
+            int idx = (int)BitConverter.ToUInt32(r, i); i += 4;
+            byte[] raw = ReadEntry(Path.Combine(game, arc), idx);
+            byte[] want = new byte[20]; Buffer.BlockCopy(r, i, want, 0, 20); i += 20;
+            if (Sha(raw) != BitConverter.ToString(want).Replace("-", "").ToLower())
+                throw new Exception("게임의 원본 맵 파일이 기준과 다릅니다: " + arc + " #" + idx);
+            src.Add(LzpUnpack(raw));
+        }
+        MemoryStream m = new MemoryStream();
+        while (i < r.Length)
+        {
+            int tag = r[i++];
+            if (tag == 0)
+            {
+                int n = (int)BitConverter.ToUInt32(r, i); i += 4;
+                m.Write(r, i, n); i += n;
+            }
+            else
+            {
+                byte[] s = src[r[i++]];
+                int off = (int)BitConverter.ToUInt32(r, i), len = (int)BitConverter.ToUInt32(r, i + 4), add = BitConverter.ToInt32(r, i + 8); i += 12;
+                if (add == 0) m.Write(s, off, len);
+                else
+                {
+                    byte[] t = new byte[len];
+                    for (int k = 0; k < len; k += 4)
+                    {
+                        uint v = BitConverter.ToUInt32(s, off + k);
+                        if (v != 0) v = (uint)(v + add);
+                        Buffer.BlockCopy(BitConverter.GetBytes(v), 0, t, k, 4);
+                    }
+                    m.Write(t, 0, len);
+                }
+            }
+        }
+        return LzpLit(m.ToArray());
+    }
+
     static string Head(byte[] b)
     {
         int n = Math.Min(8, b.Length);
@@ -125,6 +215,7 @@ public static class S12Patch
                         }
                         if (op == "runs") ApplyRuns(b, File.ReadAllBytes(Path.Combine(data, e[6])));
                         else if (op == "lzpapp") b = LzpAppend(b, File.ReadAllBytes(Path.Combine(data, e[6])));
+                        else if (op == "lzpmix") b = LzpMix(game, b, File.ReadAllBytes(Path.Combine(data, e[6])));
                     }
                     if (exact && Sha(b) != e[5]) throw new Exception("조립 결과가 기준과 다릅니다: 항목 " + k);
                     if ((k + 1) % 14 == 0) log("  " + (k + 1) + " / " + ents.Count);

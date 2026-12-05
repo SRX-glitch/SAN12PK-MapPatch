@@ -136,6 +136,60 @@ def generic_record(cfg, ref):
     return lines
 
 
+def lzp_lit(d):
+    """«그대로 복사» 토큰만 쓰는 LZP2 (적용기가 똑같이 만든다)"""
+    out = bytearray(b'LZP2' + struct.pack('<fII', 1.01, len(d), 0))
+    for k in range(0, len(d), 63):
+        c = d[k:k + 63]; out.append(len(c)); out += c
+    out.append(0)
+    struct.pack_into('<I', out, 12, len(out) - 16)
+    return bytes(out)
+
+
+def lzp_mix(g, uo, un, nrec, donor):
+    """새 스프라이트 파일(해제본 un)을 «원본 해제본의 구간 / 다른 맵 스프라이트 파일 해제본의 구간(+깊이 상수) / 글자 그대로»로 풀어 적는다.
+    형식: u8 출처 수(1 = 기부 맵) { u8 이름 길이, 이름, u32 번호, 20B SHA1 } 뒤에 조각들:
+      0 u32 길이 바이트…  |  1 u8 출처(0 = 원본, 1.. = 기부) u32 위치 u32 길이 i32 더할값(0 이 아닌 u32 낱말에만)"""
+    did = newmap.source_ids(g, donor)['ObjLZP']
+    path, _, _ = g.locate(did); arc = os.path.basename(path)
+    draw = g.read(did); ud = lzp2.unpack(draw)
+    out = bytearray([1, len(arc)]) + arc.encode() + struct.pack('<I', did - g.base[g.arch.index(arc)]) + hashlib.sha1(draw).digest()
+    def chunks(d, n=None):                     # (위치, 길이) 목록: 머리 8B 를 뺀 그림 자료
+        k = struct.unpack_from('<I', d)[0]; o = 4; r = []
+        while o < len(d):
+            w, h = struct.unpack_from('<II', d, o); r.append((o + 8, w * h * 4, w, h)); o += 8 + w * h * 4
+        return r
+    dch = chunks(ud)
+    lit = bytearray()
+    def flush():
+        if lit:
+            out.append(0); out.extend(struct.pack('<I', len(lit))); out.extend(lit); lit.clear()
+    lit += un[:4]; stat = [0, 0, 0]
+    for o, ln, w, h in chunks(un):
+        lit += un[o - 8:o]; body = un[o:o + ln]
+        i = uo.find(body)
+        if i >= 0:
+            flush(); out.append(1); out.append(0); out.extend(struct.pack('<IIi', i, ln, 0)); stat[0] += ln; continue
+        i = ud.find(body)
+        if i >= 0:
+            flush(); out.append(1); out.append(1); out.extend(struct.pack('<IIi', i, ln, 0)); stat[1] += ln; continue
+        a = np.frombuffer(body, '<u4').astype(np.int64); done = False
+        for do, dl, dw, dh in dch:
+            if (dw, dh) != (w, h): continue
+            b = np.frombuffer(ud, '<u4', dl // 4, do).astype(np.int64)
+            nz = b != 0
+            if nz.any() and ((a != 0) == nz).all():
+                dz = int(a[nz][0] - b[nz][0])
+                if (a[nz] - b[nz] == dz).all():
+                    flush(); out.append(1); out.append(1); out.extend(struct.pack('<IIi', do, dl, dz)); stat[1] += ln; done = True; break
+        if not done:
+            lit += body; stat[2] += ln
+    flush()
+    print('  lzpmix: 원본 %d, 기부 %d, 글자 그대로 %d 바이트' % tuple(stat))
+    assert stat[2] == 0, '게임 자료가 묶음에 들어감'
+    return bytes(out)
+
+
 def main(out):
     os.makedirs(os.path.join(out, 'data'), exist_ok=True)
     exe0 = os.path.join(newmap.ORIG, TARGETS[0])
@@ -165,10 +219,15 @@ def main(out):
                         op, data = 'runs', runs(old, new)
                     elif t == 'ObjLZP':
                         uo, un = lzp2.unpack(old), lzp2.unpack(new)
-                        assert un[:len(uo)] == uo
-                        op, data = 'lzpapp', un[len(uo):]
-                        new = lzp_append(old, data)
-                        assert lzp2.unpack(new) == un
+                        if un[:len(uo)] == uo:
+                            op, data = 'lzpapp', un[len(uo):]
+                            new = lzp_append(old, data)
+                            assert lzp2.unpack(new) == un
+                        else:
+                            nrec = struct.unpack_from('<I', open(c['ObjS12'], 'rb').read(), 8)[0]
+                            op, data = 'lzpmix', lzp_mix(g, uo, un, nrec, c['LzpDonor'])
+                            new = lzp_lit(un)
+                            assert lzp2.unpack(new) == un
                     else:
                         op, arc, idx, s0, data = 'file', '-', 0, '-', new
             if data is None:

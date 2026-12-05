@@ -112,10 +112,21 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     # 거점 종류: 원래는 파일 0x29d 의 변형별 6칸(0~8 = 도시 시설 거점, 4장 묶음 / 9 = 중립 진, 3장 묶음)을 읽는다.
     # 대전맵의 거점은 전부 3장 묶음의 진이므로, 대전맵을 복제한 변형은 대전(변형 45~49)처럼 전부 9 로 둔다.
     # (안 그러면 진이 시설로 취급돼 내 진영 그림이 꺼지고, 점령해도 파괴 상태가 되며, 옆 레코드인 본진 그림까지 꺼진다)
-    KT = cave + 0xa00
+    KT, KTD = cave + 0xa00, cave + 0xb40                # 표(변형별 포인터), 자료(변형당 int 6개, 최대 40개)
+    kk = 0
+    for v, c in sorted(cfg.items()):
+        kinds = c.get('Kyoten') or ([9] * 6 if c.get('Kyoten9', bool(cf_num(c.get('clone', v)))) else None)
+        if kinds:
+            assert len(kinds) == 6 and kk < 40
+            put(KTD + 24 * kk, struct.pack('<6i', *kinds))
+            put(KT + 4 * v, struct.pack('<I', KTD + 24 * kk)); kk += 1
+    # 관문(주 성문): 원래는 기본맵 14·15·18·21·22 에만 «주 성문» 번호가 있다(0x43ae00, 낙양은 성문 1). 주 성문은 [성문+0x68]=1 이 되어
+    # 살아 있는 병법진(성문 보호)이 있어도 피해가 깎이지 않고(0x48f442~), 체력은 전투 설정 [+0x54f4] 를 쓴다.
+    # cfg "MainGate": 성문 번호 → 그 변형의 주 성문으로 지정. 표 CAVE+0xac0 (변형별 1B, 번호+1)
+    MG = cave + 0xac0
     for v, c in cfg.items():
-        if c.get('Kyoten9', bool(cf_num(c.get('clone', v)))):
-            put(KT + 4 * v, struct.pack('<I', 1))
+        if 'MainGate' in c:
+            put(MG + v, bytes([c['MainGate'] + 1]))
 
     # 케이브 앞쪽 = 덮어쓰기 표(0 이면 원래 계산), 뒤쪽 = 코드
     T = {'CellDepth': cave, 'Bmp2World': cave + 0x100, 'Stage': cave + 0x200, 'MapInfo': cave + 0x300,
@@ -234,14 +245,45 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          ret
     ic0: push {C(0x497408)}
          ret
-    kt:  lea ecx, [ebx - 0x2d]
-         mov eax, 9
-         cmp ebx, 0x2d
+    kt:  cmp ebx, 0x2d
          jae kt0
-         cmp dword ptr [ebx*4 + {KT}], 0
+         mov eax, [ebx*4 + {KT}]
+         test eax, eax
          je kt0
-         xor ecx, ecx
-    kt0: push {C(0x43a576)}
+         mov ecx, [eax]
+         mov [ebp - 0x1c], ecx
+         mov ecx, [eax + 4]
+         mov [ebp - 0x18], ecx
+         mov ecx, [eax + 8]
+         mov [ebp - 0x14], ecx
+         mov ecx, [eax + 12]
+         mov [ebp - 0x10], ecx
+         mov ecx, [eax + 16]
+         mov [ebp - 0xc], ecx
+         mov ecx, [eax + 20]
+         mov [ebp - 8], ecx
+         push {C(0x43a5de)}
+         ret
+    kt0: lea ecx, [ebx - 0x2d]
+         mov eax, 9
+         push {C(0x43a576)}
+         ret
+    mg:  mov ecx, [edi + 0x7788c]
+         cmp ecx, 0x2d
+         jae mg0
+         movzx ecx, byte ptr [ecx + {MG}]
+         test ecx, ecx
+         je mg0
+         lea eax, [ecx - 1]
+    mg0: cmp [edi + 0x77894], eax
+         push {C(0x43a2c0)}
+         ret
+    mh:  mov eax, [edx + 0x54f4]
+         test eax, eax
+         jg mh1
+         mov eax, [edx + 0x54e8]
+    mh1: mov [esi + 0x5c], eax
+         push {C(0x441043)}
          ret
     '''
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
@@ -251,7 +293,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'mg', 'mh'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -272,7 +314,9 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              # 보조 성문 체력: 전투 설정의 칸이 비어 있으면(성문을 늘린 맵) 첫 보조 성문 값을 쓴다
              (0x441035, 'gh', 14, '8b45fc8b0883c004894e5c8945fc'),
              (0x497402, 'ic', 6, '8b83e0010000'),
-             (0x43a56e, 'kt', 8, '8d4bd3b809000000')]
+             (0x43a56e, 'kt', 8, '8d4bd3b809000000'),
+             (0x43a2ba, 'mg', 6, '398794780700'),
+             (0x44102a, 'mh', 9, '8b82f454000089465c')]
     for site, lab, size, expect in sites:
         site = C(site)
         if is_ref:
