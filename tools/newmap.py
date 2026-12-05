@@ -125,9 +125,17 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     # 살아 있는 병법진(성문 보호)이 있어도 피해가 깎이지 않고(0x48f442~), 체력은 전투 설정 [+0x54f4] 를 쓴다.
     # cfg "MainGate": 성문 번호 → 그 변형의 주 성문으로 지정. 표 CAVE+0xac0 (변형별 1B, 번호+1)
     MG = cave + 0xac0
+    # cfg "Kanmon": [성문 번호…] → 그 성문들도 주 성문 표시([+0x68]=1)를 받는다(여러 개 가능). 표 CAVE+0x9c0 (변형별 비트마스크 1B)
+    # cfg "GateHP": {성문 번호: 내구} → 전투 시작 때의 성문 내구를 덮어쓴다. 표 CAVE+0x1600 (변형당 u16 4개, 0 = 그대로)
+    KM, GHP = cave + 0x9c0, cave + 0x1600
     for v, c in cfg.items():
         if 'MainGate' in c:
             put(MG + v, bytes([c['MainGate'] + 1]))
+        if c.get('Kanmon'):
+            put(KM + v, bytes([sum(1 << k for k in c['Kanmon'])]))
+        for k, hp in (c.get('GateHP') or {}).items():
+            assert 0 <= int(k) < 4 and 0 < hp < 65536
+            put(GHP + v * 8 + int(k) * 2, struct.pack('<H', hp))
 
     # 성문 없는 맵: 게임은 «성문 없는 맵»을 변형 번호로만 안다 — 0x428d00 이 변형 45~49(대전)·39 일 때만 1 을 돌려주고,
     # AI 는 그게 0 인 맵에서 바깥 방어선이 비면([AI+0x1900]==0) «성문이 뚫렸다»고 보고 「城門突破」 연출(전투 이벤트 11, 0x428450)을 띄운다.
@@ -194,6 +202,20 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          cmp ecx, edx
          jb cf1
     cf9: ret''' if AIPTS >= 2 else ''
+    def HPO(t):                                   # 성문 내구 대입의 공통 꼬리: ecx = 값, esi = 성문, edi = 성문 번호. cfg "GateHP" 가 있으면 그 값
+        return f"""mov eax, [{C(0x418205) + 2}]
+         mov eax, [eax]
+         mov eax, [eax + 0x7788c]
+         cmp eax, 0x2d
+         jae hp{t}
+         lea eax, [edi + eax*4]
+         movzx eax, word ptr [eax*2 + {GHP}]
+         test eax, eax
+         je hp{t}
+         mov ecx, eax
+    hp{t}: mov [esi + 0x5c], ecx
+         push {C(0x441043)}
+         ret"""
     asm = f'''
     cd:  mov edx, [eax*4 + {T['CellDepth']}]
          test edx, edx
@@ -287,9 +309,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          jg gh1
          mov ecx, [ebp + 8]
          mov ecx, [ecx + 0x54e8]
-    gh1: mov [esi + 0x5c], ecx
-         push {C(0x441043)}
-         ret
+    gh1: {HPO('a')}
     ic:  mov eax, [ebx + 0x1e0]
          cmp eax, 0x2d
          jae ic0
@@ -364,10 +384,15 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     mg:  mov ecx, [edi + 0x7788c]
          cmp ecx, 0x2d
          jae mg0
+         movzx edx, byte ptr [ecx + {KM}]
          movzx ecx, byte ptr [ecx + {MG}]
          test ecx, ecx
-         je mg0
+         je mgk
          lea eax, [ecx - 1]
+    mgk: mov ecx, [edi + 0x77894]
+         bt edx, ecx
+         jnc mg0
+         mov eax, ecx
     mg0: cmp [edi + 0x77894], eax
          push {C(0x43a2c0)}
          ret
@@ -460,9 +485,8 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          test eax, eax
          jg mh1
          mov eax, [edx + 0x54e8]
-    mh1: mov [esi + 0x5c], eax
-         push {C(0x441043)}
-         ret
+    mh1: mov ecx, eax
+         {HPO('b')}
     '''
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     # 라벨 주소를 얻으려고 라벨마다 따로 어셈블한다
