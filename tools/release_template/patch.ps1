@@ -460,6 +460,7 @@ if (($Out -eq "") -and (Get-Process | Where-Object { $_.ProcessName -like "San12
 
 if ($Mode -eq "revert") {
     $bad = 0
+    $gen = @()
     foreach ($t in $targets) {
         $exe = Join-Path $Game $t[0]
         if (-not (Test-Path -LiteralPath $exe)) { continue }
@@ -478,11 +479,13 @@ if ($Mode -eq "revert") {
             if ([S12Patch]::Sha($d) -ne $t[1]) { Write-Host "$($t[0]): 되돌린 결과가 원본과 달라 그대로 두었습니다." -ForegroundColor Yellow; $bad++; continue }
             [System.IO.File]::WriteAllBytes($exe, $d)
             Write-Host "$($t[0]): 원본으로 되돌렸습니다."
+        } elseif ([S12Generic]::HasMark([System.IO.File]::ReadAllBytes($exe))) {
+            $gen += $t[0]                                   # 이름은 같지만 다른 판: 자동 대응으로 고친 파일
         } else {
             Write-Host "$($t[0]): 이 패치로 만든 파일이 아니라 그대로 두었습니다." -ForegroundColor Yellow
         }
     }
-    foreach ($name in @(Get-Others $Game)) {
+    foreach ($name in (@(Get-Others $Game) + $gen)) {
         $exe = Join-Path $Game $name
         $bak = "$exe.orig"
         if (-not [S12Generic]::HasMark([System.IO.File]::ReadAllBytes($exe))) { continue }
@@ -503,6 +506,7 @@ if ($Mode -eq "revert") {
 # 1. 실행 파일: 판을 알아보고 패치본을 메모리에 만들어 둔다(쓰기는 맵 조립이 끝난 뒤)
 $jobs = @()
 $known = 0
+$gen = @()
 foreach ($t in $targets) {
     $exe = Join-Path $Game $t[0]
     if (-not (Test-Path -LiteralPath $exe)) { continue }
@@ -512,14 +516,14 @@ foreach ($t in $targets) {
     $src = $null
     if ($cur -eq $t[1]) { $src = $exe }
     elseif ((Test-Path -LiteralPath $bak) -and ((Get-Sha $bak) -eq $t[1])) { $src = $bak }
-    if ($src -eq $null) { Write-Host "$($t[0]): 이 패치가 아는 판이 아니라 건너뜁니다." -ForegroundColor Yellow; continue }
+    if ($src -eq $null) { $gen += $t[0]; continue }         # 이름은 같지만 다른 판(수정본 등): 자동 대응으로
     try { $p = [S12Patch]::PatchExe([System.IO.File]::ReadAllBytes($src), (Join-Path $data $t[3]), $false) }
     catch { Stop-Msg ("$($t[0]): " + (Err-Text $_) + " 아무것도 바꾸지 않았습니다.") }
     if ([S12Patch]::Sha($p) -ne $t[2]) { Stop-Msg "$($t[0]): 패치 결과가 예상과 다릅니다. 아무것도 바꾸지 않았습니다." }
     $jobs += ,@($t[0], $p)
     $known++
 }
-foreach ($name in @(Get-Others $Game)) {
+foreach ($name in (@(Get-Others $Game) + $gen)) {
     $exe = Join-Path $Game $name
     $bak = "$exe.orig"
     $bytes = [System.IO.File]::ReadAllBytes($exe)

@@ -5,3 +5,4 @@ preview/
 newmaps.json
 __pycache__/
 *.pyc
+other/
