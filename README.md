@@ -45,6 +45,7 @@
 | `newmap.py` | `newmaps.json`대로 전용 아카이브와 실행 파일 패치를 만듦 (`build` / `revert`) |
 | `cfclone.py` | 대전맵을 도시 전투맵으로 쓰기 위한 중간맵·아이콘 위치 생성 |
 | `mkrelease.py` | 배포 묶음 생성 (게임 자료 없이 변경분만) |
+| `release_template/` | 배포 묶음에 넣는 적용기(`patch.ps1`)와 배치 파일 |
 | `mkxy.py`, `genmap.py` | 높이맵에서 구조 파일 생성 |
 | `lzp2.py` | 스프라이트 압축(LZP2) 해제·재압축 |
 | `edit_v20d.py` | 건업 성벽·성문 편집 |
