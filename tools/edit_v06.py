@@ -98,6 +98,36 @@ for x, y in gate_cells: pas[x, y] = False
 s = flood((9, 60), pas)
 print('성문을 닫은 채 본진에서 닿는 칸', s.sum(), '/', pas.sum(), ' 성벽 바로 뒤(GX,WY-2) 도달:', bool(s[GX, WY - 2]))
 assert not any(pas[x, y] for x in range(WX0, WALK0) for y in (WY, WY + 1)), '성벽에 틈'
+# ---- 1b. 300진 고지 앞 내리막(일방통행 비탈) --------------------------------
+# 원본의 절벽 비탈(변형 0·25·34·35·39·42·44): 높은 쪽 줄 = 종류 20, 낮은 쪽 줄 = 종류 18, 양옆은 통행 불가. 내려가기만 된다.
+RPX0, RPX1, RPY = 49, 52, 44                     # 비탈 칸 x=49..52, y=44(종류 20)·45(종류 18). 고지(330) → 성문 앞 평지(190)
+RAMP_ON = not os.environ.get('NORAMP')
+if RAMP_ON:
+    for x in range(RPX0, RPX1 + 1):
+        for y in range(39, RPY):                 # 고지 쪽 절벽을 메워 고지로
+            if D[x, y] == 127: ty[x, y] = 4; D[x, y] = 3; E[x, y] = 0xFF; fl[x, y] = 0
+        for y, k in ((RPY, 20), (RPY + 1, 18)):
+            ty[x, y] = k; D[x, y] = 3; E[x, y] = 0xFF; fl[x, y] = 0
+        for y in range(RPY + 2, RPY + 7):        # 평지 쪽 절벽을 깎아 평지로
+            if D[x, y] == 127: ty[x, y] = 4; D[x, y] = 3; E[x, y] = 0xFF; fl[x, y] = 0
+    for x in (RPX0 - 1, RPX1 + 1):               # 비탈 양옆은 막는다
+        for y in (RPY, RPY + 1):
+            ty[x, y] = 25; D[x, y] = 127; E[x, y] = 0; fl[x, y] = 0
+    for vx in range(RPX0, RPX1 + 2):
+        for vy in range(39, RPY + 1): H[64 + vx, 64 + vy] = max(H[64 + vx, 64 + vy], HILL)
+        H[64 + vx, 64 + RPY + 1] = 265.0
+        for vy in range(RPY + 2, RPY + 8): H[64 + vx, 64 + vy] = min(H[64 + vx, 64 + vy], 190.0)
+    # 비탈 말고는 고지와 평지가 맞닿은 통행 칸이 없어야 한다
+    cm = lambda x, y: H[64 + x:66 + x, 64 + y:66 + y].mean()
+    for x in range(RPX0 - 3, RPX1 + 4):
+        for y in range(RPY - 6, RPY + 8):
+            if D[x, y] == 127 or ty[x, y] in (18, 20): continue
+            for dx in (-1, 0, 1):
+                for dy_ in (-1, 0, 1):
+                    xx, yy = x + dx, y + dy_
+                    if D[xx, yy] != 127 and ty[xx, yy] not in (18, 20):
+                        assert abs(cm(x, y) - cm(xx, yy)) < 60, ('고지-평지 누수', x, y, xx, yy)
+    print('내리막 비탈: 종류 20 칸', int((ty == 20).sum()), ' 종류 18 칸', int((ty == 18).sum()))
 stage = st[:16] + H.astype('<f4').tobytes() + st[16 + 257 * 257 * 4:o] + cell.tobytes(); assert len(stage) == len(st)
 
 dgr = int(round(KR * ((WY - SY) - (GX - SGX)) * 50 - KH * DH)); dgc = int(round(KC * ((GX - SGX) + (WY - SY)) * 50))
@@ -200,12 +230,71 @@ fade[~(cv.changed & (Xc > 46.5))] = 1
 fa = np.kron(fade, np.ones((2, 2)))[..., None]
 cv.col = (cv.col * fa + before * (1 - fa)).astype(np.uint8)
 wp.place(cv, gate, (GX - 3) - 102, dy, DH, bias=60)
+# (f) 내리막 비탈: 바뀐 높이로 지형 화소를 다시 그린다
+if RAMP_ON:
+    import hashlib
+    rc2 = '../export/v6/ray_%s.npy' % hashlib.md5(H.tobytes()).hexdigest()[:10]
+    if os.path.exists(rc2): ray2 = np.load(rc2)
+    else: ray2 = mkxy.raycast(H); np.save(rc2, ray2)
+    NX, NY = ray2[..., 0] / 50 - 64, ray2[..., 1] / 50 - 64
+    chg = np.zeros((128, 128), bool)
+    dv = np.abs(H - H0)[64:193, 64:193] > 1
+    chg |= dv[:-1, :-1] | dv[1:, :-1] | dv[:-1, 1:] | dv[1:, 1:]
+    chg[:, :38] = False; chg[:RPX0 - 2] = False          # 성벽 쪽 변경은 제외(이미 부품으로 그렸다)
+    def incell(Xc_, Yc_):
+        xi = np.clip(np.floor(Xc_).astype(int), 0, 127); yi = np.clip(np.floor(Yc_).astype(int), 0, 127)
+        return chg[xi, yi]
+    box = lambda Xc_, Yc_: (Xc_ > RPX0 - 1.7) & (Xc_ < RPX1 + 2.7) & (Yc_ > 38.5) & (Yc_ < RPY + 8.5)
+    # 그 자리의 물체(울타리·나무)는 걷는다
+    orm = objm & box(ocx, ocy) & ((cv.z >> 24) != 0) & ~cv.changed
+    cv.z[orm] = 0
+    terr2 = (cv.z >> 24) == 0
+    m = terr2 & (incell(NX, NY) | incell(RX, RY) | orm) & (box(NX, NY) | box(RX, RY))
+    hn = bil(H, np.clip(NX + 64, 0, 255), np.clip(NY + 64, 0, 255))
+    h0n = bil(H0, np.clip(NX + 64, 0, 255), np.clip(NY + 64, 0, 255))
+    # 원래 지형색: 새로 보이는 지점이 원화에서 그려져 있던 화소
+    pr, pc = mkxy.project((NX + 64) * 50, (NY + 64) * 50, h0n)
+    pr = np.clip(np.round(pr).astype(int), 0, 1343); pc = np.clip(np.round(pc).astype(int), 0, 1535)
+    col0 = np.asarray(Image.open('../export/v6/v06_color.png').convert('RGB'))
+    samp = col0[::2, ::2][pr, pc].astype(float)
+    okold = (np.abs(hn - h0n) < 3) & ~objm[pr, pc] & (np.hypot(RX[pr, pc] - NX, RY[pr, pc] - NY) < 0.4)
+    grass = np.asarray(fill[::2, ::2], float) / np.maximum(dark[::2, ::2], 1e-3)
+    gx_, gy_ = np.gradient(H[64:193, 64:193])
+    slope = np.hypot(gx_, gy_)
+    sl = bil(np.pad(slope, ((64, 64), (64, 64)), 'edge'), np.clip(NX + 64, 0, 255), np.clip(NY + 64, 0, 255))
+    n3 = (0.8 + 0.4 * noise2)[..., None]
+    a2_ = mkxy.project((RPX0 + 2 + 64) * 50.0, (RPY + 1 + 64) * 50.0, 260.0)   # 왼쪽 옆의 원래 절벽면을 거울 타일로
+    rr0, rc0 = int(a2_[0]) - 165 + 133, int(a2_[1]) - 210 + 93
+    rsrc = np.asarray(Image.fromarray(np.ascontiguousarray(col0[::2, ::2][rr0:rr0 + 42, rc0:rc0 + 56])).filter(ImageFilter.GaussianBlur(1.2)), float)
+    rr_, rcc_ = np.mgrid[0:1344, 0:1536]
+    t1 = (rr_ + rcc_ // 3) % 84; t1 = np.where(t1 >= 42, 83 - t1, t1); t2 = (rcc_ + rr_ // 2) % 112; t2 = np.where(t2 >= 56, 111 - t2, t2)
+    rock = rsrc[t1, t2] * (0.7 + 0.45 * noise)[..., None] * (0.85 + 0.3 * noise2)[..., None]
+    dirt2 = np.array([158.0, 136.0, 98.0]) * (0.8 + 0.3 * noise)[..., None] * n3
+    onramp = (NX >= RPX0) & (NX < RPX1 + 1) & (NY >= RPY - 0.3) & (NY < RPY + 2.3)
+    # 비탈 폭의 가운데가 진하고 가장자리는 풀
+    wgt = np.clip(1.6 - np.abs(NX - (RPX0 + RPX1 + 1) / 2) / 1.3, 0, 1)[..., None]
+    newc = np.where((hn > 300)[..., None], grass * 1.45, grass * 0.85)
+    newc = np.where((sl > 55)[..., None] & ~onramp[..., None], rock, newc)
+    newc = np.where(onramp[..., None], dirt2 * wgt + newc * 0.8 * (1 - wgt), newc)
+    # 고지 위·평지의 비탈 들머리에도 흙길을 조금
+    near = np.clip(1.2 - np.abs(NY - (RPY + 1)) / 3.0, 0, 1)[..., None] * wgt * 0.55
+    newc = np.where(onramp[..., None] | (sl > 55)[..., None], newc, newc * (1 - near) + dirt2 * near)
+    newc = np.where((okold & ~incell(NX, NY))[..., None], samp, newc)
+    up2 = np.kron(m, np.ones((2, 2), bool)).astype(bool)
+    big = np.kron(np.clip(newc, 0, 255).astype(np.uint8), np.ones((2, 2, 1), np.uint8))
+    cv.col[up2] = big[up2]
+    cv.z[m] = np.round(ZD * (ray2[..., 0] - ray2[..., 1]) - ZH * hn + Z0).astype(np.uint32)[m]
+    cv.xy[m] = ray2[m]
+    print('비탈 다시 그린 화소', int(m.sum()), ' 걷은 물체 화소', int(orm.sum()))
 out = cv.image(); out.save(os.path.join(OUT, 'color.png'))
 def P(cx, cy, h):
     r, c = mkxy.project((cx + 64) * 50.0, (cy + 64) * 50.0, h); return np.array([2 * c, 2 * r])
 a = P(WX0, WY, 200); b = P(WX1 + 2, WY + 2, 300)
 box = (max(0, int(a[0]) - 200), int(b[1]) - 330, int(b[0]) + 260, int(a[1]) + 240)
 out.crop(box).save(os.path.join(OUT, 'preview.png')); print('견본 상자', box)
+if RAMP_ON:
+    a2 = P(RPX0 + 2, RPY + 1, 260)
+    out.crop((int(a2[0]) - 420, int(a2[1]) - 330, int(a2[0]) + 420, int(a2[1]) + 330)).save(os.path.join(OUT, 'ramp_preview.png'))
 if '--fast' in sys.argv: sys.exit()
 
 # ---- 3. 미니맵·중간맵, 구조 파일 -----------------------------------------

@@ -117,7 +117,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for v, c in sorted(cfg.items()):
         kinds = c.get('Kyoten') or ([9] * 6 if c.get('Kyoten9', bool(cf_num(c.get('clone', v)))) else None)
         if kinds:
-            assert len(kinds) == 6 and kk < 40
+            assert len(kinds) == 6 and kk < 38
             put(KTD + 24 * kk, struct.pack('<6i', *kinds))
             put(KT + 4 * v, struct.pack('<I', KTD + 24 * kk)); kk += 1
     # 관문(주 성문): 원래는 기본맵 14·15·18·21·22 에만 «주 성문» 번호가 있다(0x43ae00, 낙양은 성문 1). 주 성문은 [성문+0x68]=1 이 되어
@@ -127,6 +127,15 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for v, c in cfg.items():
         if 'MainGate' in c:
             put(MG + v, bytes([c['MainGate'] + 1]))
+
+    # 성문 없는 맵: 게임은 «성문 없는 맵»을 변형 번호로만 안다 — 0x428d00 이 변형 45~49(대전)·39 일 때만 1 을 돌려주고,
+    # AI 는 그게 0 인 맵에서 바깥 방어선이 비면([AI+0x1900]==0) «성문이 뚫렸다»고 보고 「城門突破」 연출(전투 이벤트 11, 0x428450)을 띄운다.
+    # 대전맵을 복제한 도시 변형은 성문이 없으므로 대전 변형처럼 다루게 한다. 표 CAVE+0xed0 (변형별 1B). cfg "NoGate" 로 강제 가능.
+    NG = cave + 0xed0
+    for v, c in cfg.items():
+        ng_ = c.get('NoGate', int(bool(cf_num(c.get('clone', v)))))     # 1 = 대전맵처럼, 2 = 운남(변형 39)처럼
+        if ng_:
+            put(NG + v, bytes([int(ng_)]))
 
     # AI 자료: 0x426d30 이 파일 0x29a(4B)·0x29b(600B)를 «기본맵번호-1 (+대전이면 27)» 번째로 읽는다(맵별 AI 자료 32벌).
     # 대전맵을 복제한 도시 변형은 기본맵번호가 대전맵 번호(1~5)라 엉뚱하게 bf01~05 의 AI 자료를 읽게 된다 → 변형별로 번호를 직접 지정.
@@ -299,6 +308,59 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     ai0: mov eax, 0x29a
          push {C(0x426edb)}
          ret
+    ng:  lea ecx, [eax - 0x2d]
+         cmp ecx, 4
+         jbe ng1
+         cmp eax, 0x27
+         je ng1
+         cmp eax, 0x2d
+         jae ng0
+         cmp byte ptr [eax + {NG}], 0
+         setne al
+         movzx eax, al
+         ret
+    ng0: xor eax, eax
+         ret
+    ng1: mov eax, 1
+         ret
+    ne:  mov ecx, [eax + 0x3c]
+         cmp ecx, 0x27
+         je ne0
+         cmp ecx, 0x2d
+         jae ne1
+         cmp byte ptr [ecx + {NG}], 0
+         jne ne0
+    ne1: cmp dword ptr [eax + 0x398], 0
+         jne ne0
+         push {C(0x428477)}
+         ret
+    ne0: push {C(0x42849b)}
+         ret
+    n9:  mov eax, [eax + 0x3c]
+         cmp eax, 0x27
+         je n9y
+         cmp eax, 0x2d
+         jae n9n
+         cmp byte ptr [eax + {NG}], 2
+         jne n9n
+    n9y: push {C(0x4271a8)}
+         ret
+    n9n: push {C(0x4273ca)}
+         ret
+    nf:  push eax
+         mov eax, [esi + 0x3c]
+         cmp eax, 0x27
+         je nfy
+         cmp eax, 0x2d
+         jae nfn
+         cmp byte ptr [eax + {NG}], 2
+         jne nfn
+    nfy: pop eax
+         push {C(0x48ee80)}
+         ret
+    nfn: pop eax
+         push {C(0x48ee76) + 0x14}
+         ret
     mh:  mov eax, [edx + 0x54f4]
          test eax, eax
          jg mh1
@@ -314,7 +376,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'mg', 'mh', 'ai'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'mg', 'mh', 'ai', 'ng', 'ne', 'n9', 'nf'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -338,7 +400,12 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              (0x43a56e, 'kt', 8, '8d4bd3b809000000'),
              (0x43a2ba, 'mg', 6, '398794780700'),
              (0x44102a, 'mh', 9, '8b82f454000089465c'),
-             (0x426ed3, 'ai', 8, '8d3401b89a020000')]
+             (0x426ed3, 'ai', 8, '8d3401b89a020000'),
+             (0x428d08, 'ng', 6, '8d48d383f904'),
+             (0x428468, 'ne', 15, '83783c27742d83b898030000007524'),
+             # 변형 39(운남, 성문 없는 도시 맵) 전용 분기 둘: 운남 맵을 복제한 변형(NoGate 2)도 같이 탄다
+             (0x42719e, 'n9', 10, '83783c270f8522020000'),
+             (0x48ee76, 'nf', 10, '837e3c270f85c5020000')]
     for site, lab, size, expect in sites:
         site = C(site)
         if is_ref:
