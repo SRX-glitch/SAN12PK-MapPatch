@@ -170,6 +170,29 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         elif t in T:
             put(T[t] + 4 * v, struct.pack('<I', i))
     CODE = cave + 0x1000
+    AIPTS = int(os.environ.get('SAN12_AIPTS') or 0)      # 시험용: 1 = 자리만 만들기, 2 = AI 지점 16칸
+    # 2단계: 파일에서 읽은 지점 10개(600B) 가운데 지점 9(공격 본진)를 칸 15 로 옮기고 칸 9~14 를 0 으로 채운다
+    AP2 = '''pushad
+         mov esi, [ebx + 0xc]
+         lea edi, [esi + 900]
+         add esi, 540
+         mov edx, esi
+         mov ecx, 15
+         .byte 0xf3, 0xa5
+         mov edi, edx
+         xor eax, eax
+         mov ecx, 90
+         rep stosd
+         popad''' if AIPTS >= 2 else ''
+    CF = '''cf:  mov ecx, [eax + 0xc]
+         test ecx, ecx
+         je cf9
+         lea edx, [ecx + 0x3c0]
+    cf1: and dword ptr [ecx + 0x28], 0xff4fffff
+         add ecx, 0x3c
+         cmp ecx, edx
+         jb cf1
+    cf9: ret''' if AIPTS >= 2 else ''
     asm = f'''
     cd:  mov edx, [eax*4 + {T['CellDepth']}]
          test edx, edx
@@ -374,9 +397,11 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          add eax, 3
          jmp ap1
     ap2: pop esi
-    ap9: lea ecx, [ebp - 0xe0]
+    ap9: {AP2}
+         lea ecx, [ebp - 0xe0]
          push {C(0x426f5f)}
          ret
+    {CF}
     ng:  lea ecx, [eax - 0x2d]
          cmp ecx, 4
          jbe ng1
@@ -445,7 +470,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'fh', 'k2', 'mg', 'mh', 'ai', 'ap', 'ng', 'ne', 'n9', 'nf'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'fh', 'k2', 'mg', 'mh', 'ai', 'ap', 'cf', 'ng', 'ne', 'n9', 'nf'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -482,6 +507,50 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              # 변형 39(운남, 성문 없는 도시 맵) 전용 분기 둘: 운남 맵을 복제한 변형(NoGate 2)도 같이 탄다
              (0x42719e, 'n9', 10, '83783c270f8522020000'),
              (0x48ee76, 'nf', 10, '837e3c270f85c5020000')]
+    # (시험용, SAN12_AIPTS=1) AI 지점 확장 1단계 — 지점 수는 10 그대로, 자리만 만든다.
+    # 진영별 지휘 객체(생성자 0x418260, 파생 13종)는 지점 10×80B 표를 +0x20~+0x340 에, 바로 뒤 +0x340~+0xf48 에
+    # 부대 기록 표(0x1c×110 = 0xc08B, 0x420140 이 채움)를 박아 두어 지점 표를 늘릴 자리가 없다.
+    # → 부대 기록 표를 객체 뒤(+0x1000)로 옮기고 할당 크기를 0x1c08 로 키운다(전부 같은 길이의 상수 교체).
+    #   그 표를 변위로 짚는 곳은 6곳뿐(생성자·초기화·0x420140), 객체 크기는 할당 13곳의 push 뿐이다(0xf50/0xf54/0xfe0).
+    if AIPTS:
+        T2 = 0x1000
+        for va, old in ((0x42465f, 0xf54), (0x42469a, 0xfe0), (0x4246d5, 0xf50), (0x424710, 0xf50), (0x42474b, 0xf50),
+                        (0x424786, 0xf54), (0x4247c1, 0xf54), (0x4247fc, 0xf50), (0x424837, 0xf54), (0x424872, 0xf54),
+                        (0x4248ad, 0xf50), (0x4248e8, 0xf54), (0x424923, 0xf50)):
+            va = C(va)
+            chk(va, (b'h' + struct.pack('<I', old)).hex())
+            put(va + 1, struct.pack('<I', T2 + 0xc08))
+        for va, op, d in ((0x4182bc, '8d88', 0x340), (0x41851b, '8d86', 0x340), (0x42015d, '8d87', 0x340),
+                          (0x4201de, '8d9f', 0x344), (0x420325, '8d9c87', 0x340), (0x420377, '8db497', 0x340)):
+            va = C(va)
+            chk(va, op + struct.pack('<I', d).hex())
+            put(va + len(op) // 2, struct.pack('<I', d - 0x340 + T2))
+    # (시험용, SAN12_AIPTS=2) 2단계 — AI 지점 10 → 16칸. 공격 본진은 «마지막 칸»(9 → 15)으로 재정의한다(ANALYSIS 36·42절).
+    if AIPTS >= 2:
+        for va, old, new in (
+                (0x426dfc, '6858020000', '68c0030000'),            # 지점 표 크기 600 → 960
+                (0x426e28, '6818010000', '68c0010000'),            # 보조 표 크기 0x1c×10 → ×16
+                (0x426e32, 'ba0a000000', 'ba10000000'),
+                (0x426f7d, '83f80a', '83f810'), (0x427857, '83f80a', '83f810'), (0x428261, '83fe0a', '83fe10'),
+                (0x4283fc, '83fa0a', '83fa10'), (0x41a1dd, '83f90a', '83f910'),
+                (0x42082f, 'c74424180a000000', 'c744241810000000'), (0x423958, 'c74424180a000000', 'c744241810000000'),
+                (0x42715b, '81f958020000', '81f9c0030000'), (0x4271d6, '81fe58020000', '81fec0030000'),
+                (0x42738b, '81ff58020000', '81ffc0030000'), (0x4277e2, '3d58020000', '3dc0030000'),
+                (0x42833a, '81ff58020000', '81ffc0030000'),
+                (0x427a46, '81fe1c020000', '81fe84030000'), (0x4286a7, '81ff1c020000', '81ff84030000'),   # 본진 앞까지
+                (0x419f56, '83ff09', '83ff0f'), (0x422110, '83ff09', '83ff0f'), (0x425a1a, '83fb09', '83fb0f'),
+                (0x418c6f, '83ff09', '83ff0f'), (0x418c90, '83ff09', '83ff0f'),                         # 배정 지점 == 본진?
+                (0x418de2, '83f809', '83f80f'), (0x418e0b, '83f809', '83f80f'),
+                (0x4288d6, '83e0f783c009', '83e0f183c00f'),        # 공격 측 부대의 기본 배정 지점: 9 → 15
+                (0x418270, 'bf09000000', 'bf0f000000'),            # 지휘 객체: 지점별 80B 기록 초기화 10 → 16회
+                (0x417ab7, 'b920030000', 'b900050000'), (0x4182a8, 'ba20030000', 'ba00050000'),         # 그 표 지우기 0x320 → 0x500
+                (0x418504, 'b920030000', 'b900050000'), (0x41b29d, 'b920030000', 'b900050000'),
+                (0x429ac9, 'b920030000', 'b900050000')):
+            va = C(va)
+            chk(va, old)
+            put(va, bytes.fromhex(new))
+        # 지점 10개의 표시를 풀어 쓴 코드로 지우는 함수 → 16칸을 도는 반복문으로
+        sites.append((0x428d20, 'cf', 8, '8b480cbaffff4fff'))
     for site, lab, size, expect in sites:
         site = C(site)
         if is_ref:
