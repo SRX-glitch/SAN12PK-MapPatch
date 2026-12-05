@@ -81,96 +81,9 @@ def ensure_backup():
     return os.path.join(ORIG, os.path.basename(EXE)), os.path.join(ORIG, os.path.basename(OLD_ARC))
 
 
-def build():
-    exe0, arc0 = ensure_backup()
-    cfg = {int(k): v for k, v in json.load(open(CFG, encoding='utf-8')).items()}
-    g = s12map.Game()                      # 표는 현재 exe 에서 읽지만 아래에서 원본 기준으로 다시 읽는다
-    s12map.EXE = exe0
-    g = s12map.Game()
-
-    # --- 1. 아카이브: 원본 엔트리 + 새 엔트리 ---
-    if not OUT and os.path.getsize(OLD_ARC) != os.path.getsize(arc0):
-        shutil.copy2(arc0, OLD_ARC)         # 예전 빌드가 건드린 DLC 아카이브를 원본으로
-    a = b'LINK' + struct.pack('<3I', 0, 1, 0)
-    n0 = 0
-    blobs = []
-    newid = {}                              # (변형, 종류) -> 전역 ID
-    for v, c in sorted(cfg.items()):
-        assert 0 <= v < 45, '야전 변형(0~44)만 지원'
-        src = source_ids(g, c.get('clone', v))
-        for t in TYPES:
-            if t == 'Color' and t in c:
-                im = Image.open(os.path.join(HERE, c[t]))
-                assert im.size == (s12map.W, s12map.H), im.size
-                data = s12map.img_to_rgb565(im)
-            elif t in c:
-                data = open(os.path.join(HERE, c[t]), 'rb').read()
-            else:
-                assert src[t] is not None, '%s 파일을 따로 줘야 합니다(변형 %d)' % (t, v)
-                data = g.read(src[t])
-            newid[v, t] = ARC_BASE + len(blobs)
-            blobs.append(data)
-    nreal = len(blobs)
-    blobs += [b''] * (NPAD - len(blobs))
-    hdr = 16 + 8 * len(blobs)
-    out, tab, pos = [], [], (hdr + 15) & ~15
-    pad0 = pos - hdr
-    for b in blobs:
-        tab.append((pos, len(b)))
-        p = (-len(b)) & 15
-        out.append(b + b'\0' * p)
-        pos += len(b) + p
-    with open(ARC, 'wb') as f:
-        f.write(a[:4] + struct.pack('<I', len(blobs)) + a[8:16])
-        f.write(b''.join(struct.pack('<II', *t) for t in tab) + b'\0' * pad0)
-        for b in out:
-            f.write(b)
-
-    # --- 2. exe: 원본에서 다시 패치 ---
-    pe = s12map.PE(exe0)
-    ref = s12map.PE(os.path.join(ORIG, REF_EXE))
-    is_ref = pe.d == ref.d
-    cave = CAVE
-    if not pe.sec('.yingxue'):
-        # 케이브로 쓸 구역이 없는 판(일본판): 실행 가능한 새 구역 0x2000 을 덧붙인다(뒤에 붙은 서명은 떼어 낸다)
-        d0 = bytearray(pe.d)
-        e = struct.unpack_from('<I', d0, 0x3c)[0]
-        ns, osz = struct.unpack_from('<H', d0, e + 6)[0], struct.unpack_from('<H', d0, e + 20)[0]
-        opt = e + 24
-        tab = opt + osz
-        assert tab + 40 * (ns + 1) <= min(x[3] for x in pe.secs), '구역 표에 빈 칸이 없음'
-        name, va, vs, ra, rs = pe.secs[-1]
-        nva, nra = (va + vs + 0xfff) & ~0xfff, (ra + rs + 0x1ff) & ~0x1ff
-        d0[tab + 40 * ns:tab + 40 * ns + 40] = b'.s12map' + bytes(1) + struct.pack('<IIII', 0x2000, nva, 0x2000, nra) + bytes(12) + struct.pack('<I', 0x60000020)
-        struct.pack_into('<H', d0, e + 6, ns + 1)
-        struct.pack_into('<I', d0, opt + 56, nva + 0x2000)          # SizeOfImage
-        struct.pack_into('<II', d0, opt + 96 + 8 * 4, 0, 0)         # 서명 디렉터리 비움
-        struct.pack_into('<I', d0, opt + 64, 0)                     # 체크섬
-        d0 = d0[:nra] + bytes(0x2000)
-        tmp = os.path.join(OUT or ORIG, '_tmp_' + os.path.basename(EXE))
-        open(tmp, 'wb').write(d0)
-        pe = s12map.PE(tmp)
-        os.remove(tmp)
-        cave = pe.base + nva
-    M = exemap.Mapper(ref, s12map.PE(exe0))
-    C = M.code                                 # 기준판 코드 주소 -> 이 판의 주소
-    # 자료 표의 주소는 내용으로 찾은 위치에서 계산(기준판에서는 상수와 같아야 한다)
-    n_arc = len(g.arch)
-    va_names = pe.off2va(g.off_names)
-    va_base = va_names + 4 * n_arc + 4
-    P = dict(NAMEPTR16=va_names + 64, BASE16=va_base + 64, BASE_END=va_base + 68,
-             BASETBL=pe.off2va(g.off_tbl - 180), INFOTBL=pe.off2va(g.off_info),
-             Color=pe.off2va(g.off_tbl) + 20, XY=pe.off2va(g.off_tbl) + 220, Z=pe.off2va(g.off_tbl) + 420,
-             MiniMap=pe.off2va(g.off_tbl) + 620, MidMap=pe.off2va(g.off_tbl + 804))
-    if is_ref:
-        assert (P['NAMEPTR16'], P['BASE16'], P['BASE_END'], P['BASETBL'], P['INFOTBL']) ==             (VA_NAMEPTR16, VA_BASE16, VA_BASE_END, VA_BASETBL, VA_INFOTBL) and all(P[k] == VA_TBL[k] for k in VA_TBL), P
-    assert n_arc == 17 and g.arch[16].startswith('resfiles_spitem0'), g.arch
-    d = bytearray(pe.d)
-
-    def put(va, data):
-        o = pe.va2off(va)
-        d[o:o + len(data)] = data
-
+def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
+    """exe 에 가하는 모든 변경. put(주소, 바이트)·chk(주소, 원래 바이트 hex) 로만 exe 를 건드리고,
+    주소는 C(기준판 코드 주소)·P(자료 표)·cave(빈 구역 시작)에서만 나온다 — 그래서 판과 무관하게 같은 절차다."""
     put(P['BASE_END'], struct.pack('<I', 0x10000))
     put(P['BASE16'], struct.pack('<I', ARC_BASE))
     put(cave + 0xf00, os.path.basename(ARC).encode() + bytes(1))
@@ -178,8 +91,7 @@ def build():
     # 열기/읽기 함수의 «ID >= 0x713 이면 실패»(jae) 를 «ID == 0x713 이면 실패»(je) 로
     for va, old, new in ((0x548df9, '73', '74'), (0x548e96, '0f83', '0f84'), (0x548f5c, '73', '74'), (0x548fc3, '73', '74')):
         va = C(va)
-        o = pe.va2off(va)
-        assert bytes(d[o:o + len(old) // 2]).hex() == old, hex(va)
+        chk(va, old)
         put(va, bytes.fromhex(new))
     for (v, t), i in newid.items():
         if t in VA_TBL:
@@ -345,10 +257,107 @@ def build():
              (0x497402, 'ic', 6, '8b83e0010000')]
     for site, lab, size, expect in sites:
         site = C(site)
-        o = pe.va2off(site)
         if is_ref:
-            assert bytes(d[o:o + size]).hex() == expect, hex(site)
+            chk(site, expect)
         jmp(site, labels[lab], size)
+    return len(code)
+
+
+def build():
+    exe0, arc0 = ensure_backup()
+    cfg = {int(k): v for k, v in json.load(open(CFG, encoding='utf-8')).items()}
+    g = s12map.Game()                      # 표는 현재 exe 에서 읽지만 아래에서 원본 기준으로 다시 읽는다
+    s12map.EXE = exe0
+    g = s12map.Game()
+
+    # --- 1. 아카이브: 원본 엔트리 + 새 엔트리 ---
+    if not OUT and os.path.getsize(OLD_ARC) != os.path.getsize(arc0):
+        shutil.copy2(arc0, OLD_ARC)         # 예전 빌드가 건드린 DLC 아카이브를 원본으로
+    a = b'LINK' + struct.pack('<3I', 0, 1, 0)
+    n0 = 0
+    blobs = []
+    newid = {}                              # (변형, 종류) -> 전역 ID
+    for v, c in sorted(cfg.items()):
+        assert 0 <= v < 45, '야전 변형(0~44)만 지원'
+        src = source_ids(g, c.get('clone', v))
+        for t in TYPES:
+            if t == 'Color' and t in c:
+                im = Image.open(os.path.join(HERE, c[t]))
+                assert im.size == (s12map.W, s12map.H), im.size
+                data = s12map.img_to_rgb565(im)
+            elif t in c:
+                data = open(os.path.join(HERE, c[t]), 'rb').read()
+            else:
+                assert src[t] is not None, '%s 파일을 따로 줘야 합니다(변형 %d)' % (t, v)
+                data = g.read(src[t])
+            newid[v, t] = ARC_BASE + len(blobs)
+            blobs.append(data)
+    nreal = len(blobs)
+    blobs += [b''] * (NPAD - len(blobs))
+    hdr = 16 + 8 * len(blobs)
+    out, tab, pos = [], [], (hdr + 15) & ~15
+    pad0 = pos - hdr
+    for b in blobs:
+        tab.append((pos, len(b)))
+        p = (-len(b)) & 15
+        out.append(b + b'\0' * p)
+        pos += len(b) + p
+    with open(ARC, 'wb') as f:
+        f.write(a[:4] + struct.pack('<I', len(blobs)) + a[8:16])
+        f.write(b''.join(struct.pack('<II', *t) for t in tab) + b'\0' * pad0)
+        for b in out:
+            f.write(b)
+
+    # --- 2. exe: 원본에서 다시 패치 ---
+    pe = s12map.PE(exe0)
+    ref = s12map.PE(os.path.join(ORIG, REF_EXE))
+    is_ref = pe.d == ref.d
+    cave = CAVE
+    if os.environ.get('SAN12_NEWSEC') or not pe.sec('.yingxue'):   # SAN12_NEWSEC: 자동 대응 결과와 대조할 때
+        # 케이브로 쓸 구역이 없는 판(일본판): 실행 가능한 새 구역 0x2000 을 덧붙인다(뒤에 붙은 서명은 떼어 낸다)
+        d0 = bytearray(pe.d)
+        e = struct.unpack_from('<I', d0, 0x3c)[0]
+        ns, osz = struct.unpack_from('<H', d0, e + 6)[0], struct.unpack_from('<H', d0, e + 20)[0]
+        opt = e + 24
+        tab = opt + osz
+        assert tab + 40 * (ns + 1) <= min(x[3] for x in pe.secs), '구역 표에 빈 칸이 없음'
+        name, va, vs, ra, rs = pe.secs[-1]
+        nva, nra = (va + vs + 0xfff) & ~0xfff, (ra + rs + 0x1ff) & ~0x1ff
+        d0[tab + 40 * ns:tab + 40 * ns + 40] = b'.s12map' + bytes(1) + struct.pack('<IIII', 0x2000, nva, 0x2000, nra) + bytes(12) + struct.pack('<I', 0x60000020)
+        struct.pack_into('<H', d0, e + 6, ns + 1)
+        struct.pack_into('<I', d0, opt + 56, nva + 0x2000)          # SizeOfImage
+        struct.pack_into('<II', d0, opt + 96 + 8 * 4, 0, 0)         # 서명 디렉터리 비움
+        struct.pack_into('<I', d0, opt + 64, 0)                     # 체크섬
+        d0 = d0[:nra] + bytes(0x2000)
+        tmp = os.path.join(OUT or ORIG, '_tmp_' + os.path.basename(EXE))
+        open(tmp, 'wb').write(d0)
+        pe = s12map.PE(tmp)
+        os.remove(tmp)
+        cave = pe.base + nva
+    M = exemap.Mapper(ref, s12map.PE(exe0))
+    C = M.code                                 # 기준판 코드 주소 -> 이 판의 주소
+    # 자료 표의 주소는 내용으로 찾은 위치에서 계산(기준판에서는 상수와 같아야 한다)
+    n_arc = len(g.arch)
+    va_names = pe.off2va(g.off_names)
+    va_base = va_names + 4 * n_arc + 4
+    P = dict(NAMEPTR16=va_names + 64, BASE16=va_base + 64, BASE_END=va_base + 68,
+             BASETBL=pe.off2va(g.off_tbl - 180), INFOTBL=pe.off2va(g.off_info),
+             Color=pe.off2va(g.off_tbl) + 20, XY=pe.off2va(g.off_tbl) + 220, Z=pe.off2va(g.off_tbl) + 420,
+             MiniMap=pe.off2va(g.off_tbl) + 620, MidMap=pe.off2va(g.off_tbl + 804))
+    if is_ref:
+        assert (P['NAMEPTR16'], P['BASE16'], P['BASE_END'], P['BASETBL'], P['INFOTBL']) ==             (VA_NAMEPTR16, VA_BASE16, VA_BASE_END, VA_BASETBL, VA_INFOTBL) and all(P[k] == VA_TBL[k] for k in VA_TBL), P
+    assert n_arc == 17 and g.arch[16].startswith('resfiles_spitem0'), g.arch
+    d = bytearray(pe.d)
+
+    def put(va, data):
+        o = pe.va2off(va)
+        d[o:o + len(data)] = data
+
+    def chk(va, old):
+        o = pe.va2off(va)
+        assert bytes(d[o:o + len(old) // 2]).hex() == old, hex(va)
+
+    ncode = patch_ops(put, chk, C, P, cave, cfg, newid, is_ref)
     o = pe.va2off(cave)
     assert not any(pe.d[o:o + 0x2000]), '케이브 자리가 비어 있지 않음'
     open(os.path.join(OUT, os.path.basename(EXE)) if OUT else EXE, 'wb').write(d)
@@ -357,7 +366,7 @@ def build():
     print('새 아카이브 %s: 파일 %d개, 크기 %.1f MB' % (os.path.basename(ARC), nreal, os.path.getsize(ARC) / 2**20))
     for v in sorted(cfg):
         print('변형 %d(%s) <- %s:' % (v, s12map.NAMES[v], cfg[v].get('clone', v)), ' '.join('%s=%x' % (t, newid[v, t]) for t in TYPES))
-    print('exe 패치 완료, 케이브 코드 %d 바이트' % len(code))
+    print('exe 패치 완료, 케이브 코드 %d 바이트' % ncode)
 
 
 def revert():

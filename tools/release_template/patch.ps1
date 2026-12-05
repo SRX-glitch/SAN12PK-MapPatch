@@ -181,6 +181,241 @@ public static class S12Patch
         return o;
     }
 }
+
+// 모르는 판의 실행 파일: 코드 자리를 서명으로, 자료 표를 내용으로 찾아 같은 변경을 만든다(data\generic.txt).
+// 하나라도 못 찾거나 번호 체계가 다르면 예외 — 그 파일은 건드리지 않는다.
+public static class S12Generic
+{
+    class Sec { public string name; public uint va, vs, ra, rs; }
+
+    static uint U32(byte[] d, long o) { return BitConverter.ToUInt32(d, (int)o); }
+    static byte[] Hex(string s)
+    {
+        byte[] b = new byte[s.Length / 2];
+        for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(s.Substring(2 * i, 2), 16);
+        return b;
+    }
+
+    static List<Sec> Sections(byte[] d, out uint imageBase, out int e, out int ns, out int tab)
+    {
+        if (d.Length < 0x400 || d[0] != 'M' || d[1] != 'Z') throw new Exception("실행 파일 형식이 아닙니다");
+        e = (int)U32(d, 0x3c);
+        ns = BitConverter.ToUInt16(d, e + 6);
+        int osz = BitConverter.ToUInt16(d, e + 20), opt = e + 24;
+        if (BitConverter.ToUInt16(d, opt) != 0x10b) throw new Exception("32비트 실행 파일이 아닙니다");
+        imageBase = U32(d, opt + 28);
+        tab = opt + osz;
+        List<Sec> secs = new List<Sec>();
+        for (int i = 0; i < ns; i++)
+        {
+            int o = tab + 40 * i;
+            Sec s = new Sec();
+            s.name = System.Text.Encoding.ASCII.GetString(d, o, 8).TrimEnd('\0');
+            s.vs = U32(d, o + 8); s.va = U32(d, o + 12); s.rs = U32(d, o + 16); s.ra = U32(d, o + 20);
+            secs.Add(s);
+        }
+        return secs;
+    }
+
+    public static bool HasMark(byte[] d)
+    {
+        uint b; int e, ns, tab;
+        try { foreach (Sec s in Sections(d, out b, out e, out ns, out tab)) if (s.name == ".s12map") return true; }
+        catch (Exception) { }
+        return false;
+    }
+
+    static long Off2Va(List<Sec> secs, uint imageBase, long off)
+    {
+        foreach (Sec s in secs) if (s.ra <= off && off < (long)s.ra + s.rs) return (long)imageBase + s.va + off - s.ra;
+        throw new Exception("자료 표의 위치를 주소로 바꾸지 못했습니다");
+    }
+
+    static long Va2Off(List<Sec> secs, uint imageBase, long va)
+    {
+        long r = va - imageBase;
+        foreach (Sec s in secs) if (s.va <= r && r < (long)s.va + s.rs) return s.ra + r - s.va;
+        return -1;
+    }
+
+    static int Find(byte[] d, byte[] p, int start, int end)
+    {
+        int last = end - p.Length;
+        for (int i = start; i <= last; i++)
+        {
+            if (d[i] != p[0]) continue;
+            int k = 1;
+            while (k < p.Length && d[i + k] == p[k]) k++;
+            if (k == p.Length) return i;
+        }
+        return -1;
+    }
+
+    // 가린 서명이 [start, end) 에서 맞는 곳의 수(둘까지만 센다). 첫 위치는 pos 로.
+    static int FindMasked(byte[] d, int start, int end, byte[] b, byte[] m, int len, out int pos)
+    {
+        pos = -1;
+        int n = 0, last = end - len, a = 0;
+        while (a < len && m[a] == 0) a++;
+        for (int i = start; i <= last; i++)
+        {
+            if (d[i + a] != b[a]) continue;
+            int k = a + 1;
+            while (k < len && (m[k] == 0 || d[i + k] == b[k])) k++;
+            if (k < len) continue;
+            if (n == 0) pos = i;
+            if (++n >= 2) break;
+        }
+        return n;
+    }
+
+    public static byte[] Patch(byte[] d, string genFile)
+    {
+        uint imageBase; int e, ns, tab;
+        List<Sec> secs = Sections(d, out imageBase, out e, out ns, out tab);
+        foreach (Sec s in secs) if (s.name == ".s12map") throw new Exception("이미 패치된 파일입니다");
+        string[] lines = File.ReadAllLines(genFile);
+
+        // 1. 자료 표: 아카이브 이름 표, 변형별 표, 길찾기 정보 표
+        long[] anchor = new long[3];
+        int so = Find(d, System.Text.Encoding.ASCII.GetBytes("resfiles_00.bin\0"), 0, d.Length);
+        if (so < 0) throw new Exception("아카이브 목록을 찾지 못했습니다");
+        int t = Find(d, BitConverter.GetBytes((uint)Off2Va(secs, imageBase, so)), 0, d.Length);
+        if (t < 0) throw new Exception("아카이브 이름 표를 찾지 못했습니다");
+        List<string> names = new List<string>();
+        for (int i = 0; i < 32; i++)
+        {
+            long o = Va2Off(secs, imageBase, U32(d, t + 4 * i));
+            if (o < 0 || o + 9 > d.Length || System.Text.Encoding.ASCII.GetString(d, (int)o, 9) != "resfiles_") break;
+            int z = (int)o;
+            while (d[z] != 0) z++;
+            names.Add(System.Text.Encoding.ASCII.GetString(d, (int)o, z - (int)o));
+        }
+        List<string> bases = new List<string>();
+        for (int i = 0; i <= names.Count; i++) bases.Add(U32(d, t + 4 * names.Count + 4 + 4 * i).ToString("x"));
+        byte[] p5 = new byte[20];
+        uint[] v5 = { 0x36, 0x37, 0x38, 0x25c, 0x25d };
+        for (int i = 0; i < 5; i++) Buffer.BlockCopy(BitConverter.GetBytes(v5[i]), 0, p5, 4 * i, 4);
+        int c = Find(d, p5, 0, d.Length);
+        byte[] p4 = new byte[16];
+        uint[] v4 = { 0x373, 0x374, 0x375, 0x376 };
+        for (int i = 0; i < 4; i++) Buffer.BlockCopy(BitConverter.GetBytes(v4[i]), 0, p4, 4 * i, 4);
+        int mi = Find(d, p4, 0, d.Length);
+        if (c < 0 || mi < 0) throw new Exception("맵 파일 표를 찾지 못했습니다");
+        anchor[0] = Off2Va(secs, imageBase, t); anchor[1] = Off2Va(secs, imageBase, c); anchor[2] = Off2Va(secs, imageBase, mi);
+
+        // 2. 번호 체계가 기준판과 같은지
+        foreach (string line in lines)
+        {
+            string[] f = line.Split(' ');
+            if (f[0] == "ARCH")
+            {
+                if (string.Join("|", names.ToArray()) != f[1] || string.Join(",", bases.ToArray()) != f[2])
+                    throw new Exception("아카이브 구성이 기준판과 다릅니다");
+            }
+            else if (f[0] == "VER")
+            {
+                byte[] want = Hex(f[3]);
+                long o = Va2Off(secs, imageBase, anchor[int.Parse(f[1])] + int.Parse(f[2]));
+                if (o < 0 || o + want.Length > d.Length) throw new Exception("맵 파일 표의 위치가 이상합니다");
+                for (int i = 0; i < want.Length; i++) if (d[o + i] != want[i]) throw new Exception("맵 파일 번호 체계가 기준판과 다릅니다");
+            }
+        }
+
+        // 3. 코드 자리: 서명이 .text 에서 정확히 한 곳에 맞아야 한다
+        Sec text = secs[0];
+        if (text.name != ".text") throw new Exception("코드 구역을 찾지 못했습니다(압축·암호화된 실행 파일일 수 있습니다)");
+        Dictionary<int, long> site = new Dictionary<int, long>();
+        int[] lens = { 40, 64, 96, 160 };
+        foreach (string line in lines)
+        {
+            string[] f = line.Split(' ');
+            if (f[0] != "SIG") continue;
+            byte[] b = Hex(f[2]), m = Hex(f[3]);
+            long found = -1;
+            foreach (int L0 in lens)
+            {
+                int L = Math.Min(L0, b.Length), pos;
+                int n = FindMasked(d, (int)text.ra, (int)(text.ra + text.rs), b, m, L, out pos);
+                if (n == 1) { found = (long)imageBase + text.va + pos - text.ra; break; }
+                if (n == 0 || L == b.Length) break;
+            }
+            if (found < 0) throw new Exception("코드 자리 " + f[1] + "번을 찾지 못했습니다(지원하지 않는 판)");
+            site[int.Parse(f[1])] = found;
+        }
+
+        // 4. 실행 가능한 새 구역 0x2000 을 덧붙인다(뒤에 붙은 서명은 떼어 낸다)
+        uint minRa = uint.MaxValue;
+        foreach (Sec s in secs) if (s.ra > 0 && s.ra < minRa) minRa = s.ra;
+        if (tab + 40 * (ns + 1) > minRa) throw new Exception("구역 표에 빈 칸이 없습니다");
+        Sec lastS = secs[ns - 1];
+        uint nva = (lastS.va + lastS.vs + 0xfff) & ~0xfffu, nra = (lastS.ra + lastS.rs + 0x1ff) & ~0x1ffu;
+        byte[] w = new byte[nra + 0x2000];
+        Buffer.BlockCopy(d, 0, w, 0, (int)Math.Min((long)d.Length, (long)nra));
+        int ho = tab + 40 * ns, opt2 = e + 24;
+        Array.Clear(w, ho, 40);
+        Buffer.BlockCopy(System.Text.Encoding.ASCII.GetBytes(".s12map"), 0, w, ho, 7);
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)0x2000), 0, w, ho + 8, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(nva), 0, w, ho + 12, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)0x2000), 0, w, ho + 16, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(nra), 0, w, ho + 20, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)0x60000020), 0, w, ho + 36, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes((ushort)(ns + 1)), 0, w, e + 6, 2);
+        Buffer.BlockCopy(BitConverter.GetBytes(nva + 0x2000), 0, w, opt2 + 56, 4);
+        Array.Clear(w, opt2 + 96 + 8 * 4, 8);
+        Array.Clear(w, opt2 + 64, 4);
+        Sec ns_ = new Sec(); ns_.name = ".s12map"; ns_.va = nva; ns_.vs = 0x2000; ns_.ra = nra; ns_.rs = 0x2000;
+        secs.Add(ns_);
+        long cave = (long)imageBase + nva;
+
+        // 5. 변경 적용
+        Func<string, int, int, long> addr = delegate(string kind, int idx, int add)
+        {
+            if (kind == "c") return cave + add;
+            if (kind == "s") return site[idx] + add;
+            return anchor[idx] + add;
+        };
+        foreach (string line in lines)
+        {
+            string[] f = line.Split(' ');
+            if (f[0] == "CHK")
+            {
+                byte[] want = Hex(f[3]);
+                long o = Va2Off(secs, imageBase, addr("s", int.Parse(f[1]), int.Parse(f[2])));
+                for (int i = 0; i < want.Length; i++) if (w[o + i] != want[i]) throw new Exception("코드가 기준판과 다릅니다(지원하지 않는 판)");
+            }
+        }
+        foreach (string line in lines)
+        {
+            string[] f = line.Split(' ');
+            if (f[0] == "PUT")
+            {
+                long o = Va2Off(secs, imageBase, addr(f[1], int.Parse(f[2]), int.Parse(f[3])));
+                byte[] b = Hex(f[4]);
+                if (o < 0 || o + b.Length > w.Length) throw new Exception("쓸 위치가 이상합니다");
+                if (f[5] != "-")
+                    foreach (string fx in f[5].Split(','))
+                    {
+                        string[] q = fx.Split(':');
+                        uint v = (uint)addr(q[1], int.Parse(q[2]), int.Parse(q[3]));
+                        Buffer.BlockCopy(BitConverter.GetBytes(v), 0, b, int.Parse(q[0]), 4);
+                    }
+                Buffer.BlockCopy(b, 0, w, (int)o, b.Length);
+            }
+            else if (f[0] == "HOOK")
+            {
+                long s = addr("s", int.Parse(f[1]), int.Parse(f[2]));
+                int size = int.Parse(f[3]);
+                long o = Va2Off(secs, imageBase, s);
+                int rel = (int)(cave + int.Parse(f[4]) - (s + 5));
+                w[o] = 0xe9;
+                Buffer.BlockCopy(BitConverter.GetBytes(rel), 0, w, (int)o + 1, 4);
+                for (int i = 5; i < size; i++) w[o + i] = 0x90;
+            }
+        }
+        return w;
+    }
+}
 "@
 
 function Get-Sha([string]$p) { (Get-FileHash -Algorithm SHA1 -LiteralPath $p).Hash.ToLower() }
@@ -194,8 +429,17 @@ foreach ($l in Get-Content -LiteralPath (Join-Path $data "manifest.txt") -Encodi
     if ($f[0] -eq "T") { $targets += ,@($f[1], $f[2], $f[3], $f[4]) }
 }
 
+# 목록에 없는 판(예: 다른 판의 CostMod)도 이름이 San12PK 로 시작하는 실행 파일이면 자동 대응을 시도한다
+function Get-Others([string]$dir) {
+    $known = @(); foreach ($t in $targets) { $known += $t[0] }
+    Get-ChildItem -LiteralPath $dir -Filter "San12PK*.exe" -File |
+        Where-Object { ($known -notcontains $_.Name) -and ($_.Name -notmatch "Launcher|input|Editor") } |
+        ForEach-Object { $_.Name }
+}
+
 function Test-Game([string]$dir) {
     foreach ($t in $targets) { if (Test-Path -LiteralPath (Join-Path $dir $t[0])) { return $true } }
+    if (@(Get-Others $dir).Count -gt 0) { return $true }
     return $false
 }
 
@@ -238,6 +482,18 @@ if ($Mode -eq "revert") {
             Write-Host "$($t[0]): 이 패치로 만든 파일이 아니라 그대로 두었습니다." -ForegroundColor Yellow
         }
     }
+    foreach ($name in @(Get-Others $Game)) {
+        $exe = Join-Path $Game $name
+        $bak = "$exe.orig"
+        if (-not [S12Generic]::HasMark([System.IO.File]::ReadAllBytes($exe))) { continue }
+        if ((Test-Path -LiteralPath $bak) -and (-not [S12Generic]::HasMark([System.IO.File]::ReadAllBytes($bak)))) {
+            Copy-Item -LiteralPath $bak -Destination $exe -Force
+            Remove-Item -LiteralPath $bak -Force
+            Write-Host "${name}: 원본으로 되돌렸습니다."
+        } else {
+            Write-Host "${name}: 원본 보관본(.orig)이 없어 되돌리지 못했습니다." -ForegroundColor Yellow; $bad++
+        }
+    }
     if (Test-Path -LiteralPath $arc) { Remove-Item -LiteralPath $arc -Force; Write-Host "$arcName 를 지웠습니다." }
     if ($bad -gt 0) { Stop-Msg "일부 실행 파일을 되돌리지 못했습니다." }
     Write-Host "되돌리기 완료." -ForegroundColor Green
@@ -263,7 +519,23 @@ foreach ($t in $targets) {
     $jobs += ,@($t[0], $p)
     $known++
 }
-if ($known -eq 0) { Stop-Msg "이 패치가 지원하는 실행 파일이 없습니다(와룡패치의 San12PK CostModZ.exe 또는 일본판 PK 1.0.0.7 의 San12PK.exe). 아무것도 바꾸지 않았습니다." }
+foreach ($name in @(Get-Others $Game)) {
+    $exe = Join-Path $Game $name
+    $bak = "$exe.orig"
+    $bytes = [System.IO.File]::ReadAllBytes($exe)
+    if ([S12Generic]::HasMark($bytes)) {
+        if ((Test-Path -LiteralPath $bak) -and (-not [S12Generic]::HasMark([System.IO.File]::ReadAllBytes($bak)))) {
+            $bytes = [System.IO.File]::ReadAllBytes($bak)      # 보관해 둔 원본에서 새로 패치
+        } else { Write-Host "${name}: 이미 패치되어 있습니다."; $known++; continue }
+    }
+    Write-Host "${name}: 목록에 없는 판입니다. 자동 대응을 시도합니다..."
+    try { $p = [S12Generic]::Patch($bytes, (Join-Path $data "generic.txt")) }
+    catch { Write-Host ("${name}: 자동 대응 실패 - " + (Err-Text $_) + " 이 파일은 건드리지 않습니다.") -ForegroundColor Yellow; continue }
+    Write-Host "${name}: 자동 대응 성공."
+    $jobs += ,@($name, $p)
+    $known++
+}
+if ($known -eq 0) { Stop-Msg "패치할 수 있는 실행 파일이 없습니다. 아무것도 바꾸지 않았습니다." }
 
 # 2. 맵 아카이브 조립(게임의 원본 맵 파일은 읽기만 한다)
 Write-Host "맵 파일을 조립합니다..."

@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import s12map, newmap, lzp2
+import s12map, newmap, lzp2, exemap
 
 sha = lambda b: hashlib.sha1(b).hexdigest()
 TARGETS = ['San12PK CostModZ.exe', 'San12PK.exe']      # 와룡패치판, 일본판 PK 1.0.0.7
@@ -51,6 +51,89 @@ def runs(old, new, gap=16):
             if s is None: s = i
             p = i
     return bytes(out)
+
+
+def generic_record(cfg, ref):
+    """판과 무관한 패치 기록(generic.txt 의 줄 목록).
+
+    newmap.patch_ops 를 가짜 주소로 두 번 돌려, 기록된 값 가운데 어느 것이 «빈 구역 기준»(c), «코드 자리 기준»(s),
+    «자료 표 기준»(p) 주소인지 가려낸다. 적용기는 대상 exe 에서 코드 자리를 서명으로, 자료 표를 내용으로 찾아
+    같은 변경을 다시 만든다."""
+    newid, k = {}, 0
+    for v, c in sorted(cfg.items()):
+        for t in newmap.TYPES:
+            newid[v, t] = newmap.ARC_BASE + k; k += 1
+    CB, SB, PB = (0x10000000, 0x50000000), (0x20000000, 0x70000000), (0x30000000, 0x40000000)
+    runs_ = []
+    syms = []
+    for r in range(2):
+        puts, chks = [], []
+
+        def C(va, r=r):
+            if va not in syms:
+                syms.append(va)
+            return SB[r] + 0x100 * syms.index(va)
+        names, tbl, info = PB[r], PB[r] + 0x10000, PB[r] + 0x20000
+        base = names + 4 * 17 + 4
+        P = dict(NAMEPTR16=names + 64, BASE16=base + 64, BASE_END=base + 68, BASETBL=tbl - 180, INFOTBL=info,
+                 Color=tbl + 20, XY=tbl + 220, Z=tbl + 420, MiniMap=tbl + 620, MidMap=tbl + 804)
+        newmap.patch_ops(lambda va, data: puts.append((va, bytes(data))), lambda va, old: chks.append((va, old)),
+                         C, P, CB[r], cfg, newid, False)
+        runs_.append((puts, chks))
+
+    def cls(val, r):
+        val &= 0xffffffff
+        if CB[r] <= val < CB[r] + 0x10000:
+            return 'c', 0, val - CB[r]
+        if SB[r] <= val < SB[r] + 0x100 * len(syms):
+            return 's', (val - SB[r]) >> 8, (val - SB[r]) & 0xff
+        if PB[r] - 0x8000 <= val < PB[r] + 0x28000:
+            i = (val - PB[r] + 0x8000) >> 16
+            return 'p', i, val - PB[r] - (i << 16)
+        return None
+
+    def both(va, vb):
+        a, b = cls(va, 0), cls(vb, 1)
+        assert a is not None and a == b, (hex(va), hex(vb))
+        return a
+    lines = []
+    for va, n in ((v, 160) for v in syms):
+        pass
+    M = exemap.Mapper(ref, ref)
+    for i, va in enumerate(syms):
+        b, m = M.sig(va, 160)
+        lines.append('SIG %d %s %s' % (i, b.hex(), m.hex()))
+    (pa, ca), (pb, cb) = runs_
+    assert len(pa) == len(pb) and len(ca) == len(cb)
+    for (va, old), (vb, _) in zip(ca, cb):
+        t, i, add = both(va, vb)
+        assert t == 's'
+        lines.append('CHK %d %d %s' % (i, add, old))
+    for n, ((va, da), (vb, db)) in enumerate(zip(pa, pb)):
+        t, i, add = both(va, vb)
+        assert len(da) == len(db)
+        if t == 's' and da[:1] == b'\xe9' and da != db:
+            tgt = (struct.unpack_from('<i', da, 1)[0] + va + 5) & 0xffffffff
+            tt, _, toff = cls(tgt, 0)
+            assert tt == 'c' and set(da[5:]) <= {0x90}
+            lines.append('HOOK %d %d %d %d' % (i, add, len(da), toff))
+            continue
+        fix, lit = [], bytearray(da)
+        j = 0
+        while j < len(da):
+            if da[j] != db[j]:
+                o = j - 3                                   # 가짜 주소들은 맨 윗바이트만 다르다
+                ft, fi, fadd = both(struct.unpack_from('<I', da, o)[0], struct.unpack_from('<I', db, o)[0])
+                fix.append('%d:%s:%d:%d' % (o, ft, fi, fadd)); lit[o:o + 4] = bytes(4)
+            j += 1
+        lines.append('PUT %s %d %d %s %s' % (t, i, add, bytes(lit).hex(), ','.join(fix) or '-'))
+    # 대상 exe 가 같은 번호 체계인지 확인할 자료: 아카이브 목록과 변형별 표의 내용
+    g = s12map.Game()
+    d = ref.d
+    lines.append('ARCH ' + '|'.join(g.arch) + ' ' + ','.join('%x' % x for x in g.base))
+    lines.append('VER 1 -180 ' + d[g.off_tbl - 180:g.off_tbl + 804 + 180].hex())
+    lines.append('VER 2 0 ' + d[g.off_info:g.off_info + 128].hex())
+    return lines
 
 
 def main(out):
@@ -133,6 +216,9 @@ def main(out):
         head.append('T\t%s\t%s\t%s\t%s' % (name, sha(a), sha(b), pf))
         x += xs
     open(os.path.join(out, 'data', 'manifest.txt'), 'w', newline='\r\n').write('\n'.join(head + lines) + '\n')
+    s12map.EXE = exe0
+    gl = generic_record(cfg, s12map.PE(exe0))
+    open(os.path.join(out, 'data', 'generic.txt'), 'w', newline='\r\n').write('\n'.join(gl) + '\n')
     # 적용기·배치 파일·안내문(Windows PowerShell 5.1 이 한글을 읽도록 BOM 을 붙인다)
     tpl = os.path.join(newmap.HERE, 'release_template')
     for f in os.listdir(tpl):
