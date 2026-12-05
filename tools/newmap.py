@@ -150,12 +150,14 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
 
     # AI 작전 자료 고치기: 0x426d30 이 읽어 온 600B(지점 10개 × 60B) 위에 변형별 «(오프셋 u16, 값 u8)» 목록을 덧쓴다.
     # cfg "AiPatch": [[오프셋, 값], ...] (tools/aiplan.py 가 만든다). 표 CAVE+0x820 (변형별 포인터), 목록 CAVE+0xf20~0x1000 (0xffff 로 끝)
+    AIPTS = int(os.environ.get('SAN12_AIPTS') or 0)      # 시험용: 1 = 자리만 만들기, 2 = AI 지점 16칸
+    # 16칸일 때 AiPatch 의 오프셋은 «16칸 배치»(칸 15 = 공격 본진, 9~14 = 추가 칸) 기준이고 0~959 까지 쓴다
     APT, APD = cave + 0x820, cave + 0xf20
     apn = 0
     for v, c in sorted(cfg.items()):
         if c.get('AiPatch'):
             blob = b''.join(struct.pack('<HB', o, b) for o, b in c['AiPatch']) + bytes([255, 255])
-            assert all(0 <= o < 600 - 4 for o, _ in c['AiPatch']) and apn + len(blob) <= 0xe0, 'AiPatch 자리 부족'
+            assert all(0 <= o < (960 if AIPTS >= 2 else 600 - 4) for o, _ in c['AiPatch']) and apn + len(blob) <= 0xe0, 'AiPatch 자리 부족'
             put(APD + apn, blob)
             put(APT + 4 * v, struct.pack('<I', APD + apn)); apn += len(blob)
 
@@ -170,8 +172,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         elif t in T:
             put(T[t] + 4 * v, struct.pack('<I', i))
     CODE = cave + 0x1000
-    AIPTS = int(os.environ.get('SAN12_AIPTS') or 0)      # 시험용: 1 = 자리만 만들기, 2 = AI 지점 16칸
-    # 2단계: 파일에서 읽은 지점 10개(600B) 가운데 지점 9(공격 본진)를 칸 15 로 옮기고 칸 9~14 를 0 으로 채운다
+    # 2단계: 파일에서 읽은 지점 10개(600B) 가운데 지점 9(공격 본진)를 칸 15 로 옮기고 칸 9~14 를 0 으로 채운다(그 뒤에 AiPatch 를 덧쓴다)
     AP2 = '''pushad
          mov esi, [ebx + 0xc]
          lea edi, [esi + 900]
@@ -381,7 +382,8 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     ai0: mov eax, 0x29a
          push {C(0x426edb)}
          ret
-    ap:  mov eax, [ebp + 0xc]
+    ap:  {AP2}
+         mov eax, [ebp + 0xc]
          cmp eax, 0x2d
          jae ap9
          mov eax, [eax*4 + {APT}]
@@ -397,8 +399,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          add eax, 3
          jmp ap1
     ap2: pop esi
-    ap9: {AP2}
-         lea ecx, [ebp - 0xe0]
+    ap9: lea ecx, [ebp - 0xe0]
          push {C(0x426f5f)}
          ret
     {CF}
