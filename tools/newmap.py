@@ -156,6 +156,17 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         if k is not None:
             put(AIX + v, bytes([k + 1]))
 
+    # 성벽 위 수비 자리 덧붙이기(시험용, ANALYSIS 55절): 게임은 성문 지점 ±6~16칸의 윗면만 «성벽 위 수비 자리»로 등록한다(0x427478~).
+    # cfg "WallSlots": [[칸 x, 칸 y, 지점 번호], ...] → 등록이 끝난 뒤 그 칸들을 덧붙인다(배열 용량 = 성문 표시 0x40/0x80 수 × 3 을 넘기지 않는 만큼만).
+    # 표 CAVE+0x700 (변형별 포인터), 목록 CAVE+0x1780~0x17ff (x+64, y+64, 지점 번호 각 4B, x=0 으로 끝)
+    WST, WSD = cave + 0x700, cave + 0x1780
+    wsn = 0
+    for v, c in sorted(cfg.items()):
+        if c.get('WallSlots'):
+            blob = b''.join(struct.pack('<3i', x + 64, y + 64, k) for x, y, k in c['WallSlots']) + bytes(4)
+            assert wsn + len(blob) <= 0x80, 'WallSlots 자리 부족'
+            put(WSD + wsn, blob); put(WST + 4 * v, struct.pack('<I', WSD + wsn)); wsn += len(blob)
+
     # AI 작전 자료 고치기: 0x426d30 이 읽어 온 600B(지점 10개 × 60B) 위에 변형별 «(오프셋 u16, 값 u8)» 목록을 덧쓴다.
     # cfg "AiPatch": [[오프셋, 값], ...] (tools/aiplan.py 가 만든다). 표 CAVE+0x820 (변형별 포인터), 목록 CAVE+0x1e00~ (0xffff 로 끝)
     AIPTS = int(os.environ.get('SAN12_AIPTS') or 0)      # 시험용: 1 = 자리만 만들기, 2 = AI 지점 16칸
@@ -487,6 +498,40 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          mov eax, [edx + 0x54e8]
     mh1: mov ecx, eax
          {HPO('b')}
+        ws:  mov dword ptr [ebp - 0xa4], 1
+         mov eax, [ebp + 0xc]
+         cmp eax, 0x2d
+         jae ws9
+         mov esi, [eax*4 + {WST}]
+         test esi, esi
+         je ws9
+    ws1: mov ecx, [esi]
+         test ecx, ecx
+         je ws9
+         mov eax, [ebx + 0x18e4]
+         lea eax, [eax + eax*2]
+         mov edx, [ebx + 0x18ec]
+         cmp edx, eax
+         jae ws9
+         lea eax, [edx*8]
+         sub eax, edx
+         mov edi, [ebx + 0x18]
+         lea edi, [edi + eax*4 + 0x14]
+         imul ecx, ecx, 0x32
+         shl ecx, 10
+         mov [edi], ecx
+         mov ecx, [esi + 4]
+         imul ecx, ecx, 0x32
+         shl ecx, 10
+         mov [edi + 4], ecx
+         mov eax, [ebx + 0x14]
+         mov ecx, [esi + 8]
+         mov [eax + edx*8], ecx
+         inc dword ptr [ebx + 0x18ec]
+         add esi, 12
+         jmp ws1
+    ws9: push {C(0x4277f7)}
+         ret
     '''
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     # 라벨 주소를 얻으려고 라벨마다 따로 어셈블한다
@@ -495,7 +540,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'fh', 'k2', 'mg', 'mh', 'ai', 'ap', 'cf', 'ng', 'ne', 'n9', 'nf'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'fh', 'k2', 'mg', 'mh', 'ai', 'ap', 'cf', 'ng', 'ne', 'n9', 'nf', 'ws'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -531,7 +576,9 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              (0x428468, 'ne', 15, '83783c27742d83b898030000007524'),
              # 변형 39(운남, 성문 없는 도시 맵) 전용 분기 둘: 운남 맵을 복제한 변형(NoGate 2)도 같이 탄다
              (0x42719e, 'n9', 10, '83783c270f8522020000'),
-             (0x48ee76, 'nf', 10, '837e3c270f85c5020000')]
+             (0x48ee76, 'nf', 10, '837e3c270f85c5020000'),
+             # 성벽 위 수비 자리 덧붙이기(cfg "WallSlots")
+             (0x4277ed, 'ws', 10, 'c7855cffffff01000000')]
     # (시험용, SAN12_AIPTS=1) AI 지점 확장 1단계 — 지점 수는 10 그대로, 자리만 만든다.
     # 진영별 지휘 객체(생성자 0x418260, 파생 13종)는 지점 10×80B 표를 +0x20~+0x340 에, 바로 뒤 +0x340~+0xf48 에
     # 부대 기록 표(0x1c×110 = 0xc08B, 0x420140 이 채움)를 박아 두어 지점 표를 늘릴 자리가 없다.
