@@ -47,7 +47,13 @@ for _dr in range(-3, 4):
                          {(math.ceil(_dr * t / n - .5), math.ceil(_dc * t / n - .5)) for t in range(n + 1)})
             _MOVES.append((_dr, _dc, math.hypot(_dr, _dc), pts))
 
-def _dijkstra(pas, srcs, moves):
+LAYER = {9: 4, 27: 4, 31: 4, 13: 3, 15: 2, 14: 1, 28: 3, 29: 2, 30: 1, 17: 2, 21: 2, 16: 1, 22: 1}   # 18-1 절의 «층»
+def layers(ty):
+    lay = np.zeros((128, 128), int)
+    for k, v in LAYER.items(): lay[ty == k] = v
+    return lay
+
+def _dijkstra(pas, srcs, moves, lay=None):
     """srcs: [(r,c)] -> (거리, 출발점 번호)"""
     dist = np.full((128, 128), 1e9); own = np.full((128, 128), -1)
     pq = []
@@ -63,13 +69,14 @@ def _dijkstra(pas, srcs, moves):
                 ok = True
                 for a, b in pts:
                     if not pas[r + a, c + b]: ok = False; break
+                if ok and lay is not None and abs(lay[rr, cc] - lay[r, c]) > 1: ok = False   # 층 차이 2 이상은 못 넘는다
                 if ok:
                     dist[rr, cc] = d + w; own[rr, cc] = own[r, c]; heapq.heappush(pq, (d + w, rr, cc))
     return dist, own
 
-COST = {9: 46, 10: 1.8, 24: 1.8, 11: 2, 31: 3}       # 지형 종류별 이동 비용(역산 근사; 9 = 성문)
+COST = {10: 1.8, 24: 1.8, 11: 2}       # 지형 종류별 이동 비용(역산 근사). 성벽 윗면(9·31)은 층 규칙으로 막으므로 비용 1 (53절)
 
-def _wdij(pas, cost, src, cliff=None, low=None):
+def _wdij(pas, cost, src, cliff=None, low=None, lay=None):
     dist = np.full((128, 128), 1e9); dist[src] = 0; pq = [(0.0, src[0], src[1])]
     while pq:
         d, r, c = heapq.heappop(pq)
@@ -79,15 +86,17 @@ def _wdij(pas, cost, src, cliff=None, low=None):
                 rr, cc = r + dr, c + dc
                 if (dr or dc) and 0 <= rr < 128 and 0 <= cc < 128 and pas[rr, cc]:
                     if cliff is not None and cliff[rr, cc] and low[r, c]: continue      # 절벽 비탈은 아래에서 못 오른다
+                    if lay is not None and abs(lay[rr, cc] - lay[r, c]) > 1: continue
                     nd = d + cost[rr, cc]
                     if nd < dist[rr, cc]: dist[rr, cc] = nd; heapq.heappush(pq, (nd, rr, cc))
     return dist
 
-def make_mapinfo(D, E, ty):
+def make_mapinfo(D, E, ty, use_layer=True):
     """D(128² 구역값), E(128² u16), ty(128² 지형 종류) -> MapInfo 1,132,544B. A/B/C 는 계산."""
     cost = np.ones((128, 128))
     for k, w in COST.items(): cost[ty == k] = w
     pas = D != 127
+    lay = layers(ty) if use_layer else None
     A = np.full((32, 32, 2), 0x80, np.uint8)
     nodes = []
     for i in range(32):
@@ -98,7 +107,7 @@ def make_mapinfo(D, E, ty):
                 p = (4 * i + int(cells[k][0]), 4 * j + int(cells[k][1]))
                 A[i, j] = p; nodes.append((i, j, p))
     near = [m for m in _MOVES if max(abs(m[0]), abs(m[1])) == 1]
-    _, own = _dijkstra(pas, [p for _, _, p in nodes], near)
+    _, own = _dijkstra(pas, [p for _, _, p in nodes], near, lay)
     B = np.zeros((128, 128, 2), np.uint8)
     for r, c in np.argwhere(pas):
         k = own[r, c]
@@ -117,7 +126,7 @@ def make_mapinfo(D, E, ty):
     C = np.full((1024, 1024), 255, np.uint8)
     pos = np.array([p for _, _, p in nodes]); ids = np.array([i * 32 + j for i, j, _ in nodes])
     for k, (i, j, p) in enumerate(nodes):
-        dist = _wdij(pas, cost, p, cliff, low)
+        dist = _wdij(pas, cost, p, cliff, low, lay)
         d = dist[pos[:, 0], pos[:, 1]]
         C[i * 32 + j, ids] = np.where(d < 1e8, np.minimum(np.round(d) + 1, 254), 255).astype(np.uint8)
     return A.tobytes() + B.tobytes() + C.tobytes() + D.astype(np.uint8).tobytes() + E.astype('<u2').tobytes()
