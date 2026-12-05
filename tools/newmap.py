@@ -109,6 +109,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         put(ICD + 192 * k, struct.pack('<48i', *c['Icons']))
         put(ICT + 4 * v, struct.pack('<I', ICD + 192 * k))
 
+    # (읽는 곳은 둘: 전투 0x43a59a = 훅 kt, 전장 확인 화면 0x497313 = 훅 k2)
     # 거점 종류: 원래는 파일 0x29d 의 변형별 6칸(0~8 = 도시 시설 거점, 4장 묶음 / 9 = 중립 진, 3장 묶음)을 읽는다.
     # 대전맵의 거점은 전부 3장 묶음의 진이므로, 대전맵을 복제한 변형은 대전(변형 45~49)처럼 전부 9 로 둔다.
     # (안 그러면 진이 시설로 취급돼 내 진영 그림이 꺼지고, 점령해도 파괴 상태가 되며, 옆 레코드인 본진 그림까지 꺼진다)
@@ -146,6 +147,17 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         k = c.get('AiMap', 27 + b - 1 if b else None)
         if k is not None:
             put(AIX + v, bytes([k + 1]))
+
+    # AI 작전 자료 고치기: 0x426d30 이 읽어 온 600B(지점 10개 × 60B) 위에 변형별 «(오프셋 u16, 값 u8)» 목록을 덧쓴다.
+    # cfg "AiPatch": [[오프셋, 값], ...] (tools/aiplan.py 가 만든다). 표 CAVE+0x820 (변형별 포인터), 목록 CAVE+0xf20~0x1000 (0xffff 로 끝)
+    APT, APD = cave + 0x820, cave + 0xf20
+    apn = 0
+    for v, c in sorted(cfg.items()):
+        if c.get('AiPatch'):
+            blob = b''.join(struct.pack('<HB', o, b) for o, b in c['AiPatch']) + bytes([255, 255])
+            assert all(0 <= o < 600 - 4 for o, _ in c['AiPatch']) and apn + len(blob) <= 0xe0, 'AiPatch 자리 부족'
+            put(APD + apn, blob)
+            put(APT + 4 * v, struct.pack('<I', APD + apn)); apn += len(blob)
 
     # 케이브 앞쪽 = 덮어쓰기 표(0 이면 원래 계산), 뒤쪽 = 코드
     T = {'CellDepth': cave, 'Bmp2World': cave + 0x100, 'Stage': cave + 0x200, 'MapInfo': cave + 0x300,
@@ -287,6 +299,30 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          mov eax, 9
          push {C(0x43a576)}
          ret
+    k2:  cmp edi, 0x2d
+         jae k20
+         mov eax, [edi*4 + {KT}]
+         test eax, eax
+         je k20
+         mov ecx, [eax]
+         mov [ebp - 0x20], ecx
+         mov ecx, [eax + 4]
+         mov [ebp - 0x1c], ecx
+         mov ecx, [eax + 8]
+         mov [ebp - 0x18], ecx
+         mov ecx, [eax + 12]
+         mov [ebp - 0x14], ecx
+         mov ecx, [eax + 16]
+         mov [ebp - 0x10], ecx
+         mov ecx, [eax + 20]
+         mov [ebp - 0xc], ecx
+         push {C(0x497354)}
+         ret
+    k20: lea esi, [ebp - 0x54]
+         mov eax, {C(0x549030)}
+         call eax
+         push {C(0x497313)}
+         ret
     mg:  mov ecx, [edi + 0x7788c]
          cmp ecx, 0x2d
          jae mg0
@@ -307,6 +343,25 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          lea esi, [eax - 1]
     ai0: mov eax, 0x29a
          push {C(0x426edb)}
+         ret
+    ap:  mov eax, [ebp + 0xc]
+         cmp eax, 0x2d
+         jae ap9
+         mov eax, [eax*4 + {APT}]
+         test eax, eax
+         je ap9
+         push esi
+         mov esi, [ebx + 0xc]
+    ap1: movzx ecx, word ptr [eax]
+         cmp ecx, 0xffff
+         je ap2
+         mov dl, [eax + 2]
+         mov [esi + ecx], dl
+         add eax, 3
+         jmp ap1
+    ap2: pop esi
+    ap9: lea ecx, [ebp - 0xe0]
+         push {C(0x426f5f)}
          ret
     ng:  lea ecx, [eax - 0x2d]
          cmp ecx, 4
@@ -376,7 +431,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'mg', 'mh', 'ai', 'ng', 'ne', 'n9', 'nf'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt', 'k2', 'mg', 'mh', 'ai', 'ap', 'ng', 'ne', 'n9', 'nf'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -398,9 +453,12 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              (0x441035, 'gh', 14, '8b45fc8b0883c004894e5c8945fc'),
              (0x497402, 'ic', 6, '8b83e0010000'),
              (0x43a56e, 'kt', 8, '8d4bd3b809000000'),
+             # 전장 확인 화면도 거점 종류(0x29d)를 변형 번호로 읽는다 — 같은 덮어쓰기 표를 쓰게 한다
+             (0x49730b, 'k2', 8, '8d75ace81d1d0b00'),
              (0x43a2ba, 'mg', 6, '398794780700'),
              (0x44102a, 'mh', 9, '8b82f454000089465c'),
              (0x426ed3, 'ai', 8, '8d3401b89a020000'),
+             (0x426f59, 'ap', 6, '8d8d20ffffff'),
              (0x428d08, 'ng', 6, '8d48d383f904'),
              (0x428468, 'ne', 15, '83783c27742d83b898030000007524'),
              # 변형 39(운남, 성문 없는 도시 맵) 전용 분기 둘: 운남 맵을 복제한 변형(NoGate 2)도 같이 탄다
