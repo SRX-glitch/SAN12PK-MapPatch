@@ -109,6 +109,14 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
         put(ICD + 192 * k, struct.pack('<48i', *c['Icons']))
         put(ICT + 4 * v, struct.pack('<I', ICD + 192 * k))
 
+    # 거점 종류: 원래는 파일 0x29d 의 변형별 6칸(0~8 = 도시 시설 거점, 4장 묶음 / 9 = 중립 진, 3장 묶음)을 읽는다.
+    # 대전맵의 거점은 전부 3장 묶음의 진이므로, 대전맵을 복제한 변형은 대전(변형 45~49)처럼 전부 9 로 둔다.
+    # (안 그러면 진이 시설로 취급돼 내 진영 그림이 꺼지고, 점령해도 파괴 상태가 되며, 옆 레코드인 본진 그림까지 꺼진다)
+    KT = cave + 0xa00
+    for v, c in cfg.items():
+        if c.get('Kyoten9', bool(cf_num(c.get('clone', v)))):
+            put(KT + 4 * v, struct.pack('<I', 1))
+
     # 케이브 앞쪽 = 덮어쓰기 표(0 이면 원래 계산), 뒤쪽 = 코드
     T = {'CellDepth': cave, 'Bmp2World': cave + 0x100, 'Stage': cave + 0x200, 'MapInfo': cave + 0x300,
          'ObjS12': cave + 0x400, 'ObjLZP': cave + 0x500, 'G3': cave + 0x600}
@@ -226,6 +234,15 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
          ret
     ic0: push {C(0x497408)}
          ret
+    kt:  lea ecx, [ebx - 0x2d]
+         mov eax, 9
+         cmp ebx, 0x2d
+         jae kt0
+         cmp dword ptr [ebx*4 + {KT}], 0
+         je kt0
+         xor ecx, ecx
+    kt0: push {C(0x43a576)}
+         ret
     '''
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     # 라벨 주소를 얻으려고 라벨마다 따로 어셈블한다
@@ -234,7 +251,7 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
     for line in asm.strip().splitlines():
         s = line.strip()
         head = s.split(':')[0]
-        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic'):
+        if ':' in s and head in ('cd', 'bw', 'st', 'g3', 'mi', 'os', 'ol', 'of', 'gh', 'ic', 'kt'):
             name = head
             blocks[name] = []
         blocks[name].append(s)
@@ -254,7 +271,8 @@ def patch_ops(put, chk, C, P, cave, cfg, newid, is_ref=False):
              (0x49c0c5, 'of', 7, '8b0485d860e301'),
              # 보조 성문 체력: 전투 설정의 칸이 비어 있으면(성문을 늘린 맵) 첫 보조 성문 값을 쓴다
              (0x441035, 'gh', 14, '8b45fc8b0883c004894e5c8945fc'),
-             (0x497402, 'ic', 6, '8b83e0010000')]
+             (0x497402, 'ic', 6, '8b83e0010000'),
+             (0x43a56e, 'kt', 8, '8d4bd3b809000000')]
     for site, lab, size, expect in sites:
         site = C(site)
         if is_ref:
