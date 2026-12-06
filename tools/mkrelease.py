@@ -287,6 +287,8 @@ def main(out):
             b = b'\xef\xbb\xbf' + t.encode('utf-8')
         open(os.path.join(out, f), 'wb').write(b)
     sys.stdout.reconfigure(encoding='utf-8')
+    import mkclsrelease                                  # 규칙 스크립트(.cls) 대응 — 선택 항목(ANALYSIS 67·68절)
+    mkclsrelease.build(os.path.join(out, '스크립트대응'))
     from collections import Counter
     print('항목 %d개' % len(lines), dict(Counter(l.split('\t')[1] for l in lines)), 'exe 변경 %d바이트' % len(x))
     print('data 폴더 크기 %.2f MB' % (sum(os.path.getsize(os.path.join(out, 'data', f)) for f in os.listdir(os.path.join(out, 'data'))) / 2**20))

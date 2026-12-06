@@ -62,7 +62,7 @@ for name, SX, GY, Y0, Y1, (SA, SB), gno in WALLS:
                     D[x, y] = 127; E[x, y] = 0; continue
                 ty[x, y] = t; fl[x, y] = fl0[sx, sy]
                 if t == 11:
-                    D[x, y] = OUTD | (1 << gno); E[x, y] = sum(1 << k for k in range(16) if k >> gno & 1)
+                    D[x, y] = OUTD; E[x, y] = 0xFFFF      # (v0.37) 문 칸은 주변 땅과 같은 값 — 원본 성문·성도 관문의 규칙. 옛 값 OUTD|(1<<gno)·«문이 부서진 조합만»은 길 찾기가 문을 벽으로 봄(64절)
                     gate_cells.setdefault(gno, []).append((x, y))
                 elif t == 12: D[x, y] = 127; E[x, y] = 0
                 else:
@@ -182,9 +182,16 @@ def gshift(fid, Hn):
     base = np.frombuffer(mkxy.grids(H0)[8:], '<i4'); new = np.frombuffer(mkxy.grids(Hn)[8:], '<i4')
     arr = np.frombuffer(a[8:], '<i4') + (new - base)
     return a[:8] + arr.astype('<i4').tobytes()
+def gate_west(info):
+    """(v0.38) 문 칸을 서쪽(공격 측) 마디에 묶는다 — 부대는 «목표 물체 칸이 속한 마디의 대표 칸»으로 간다(65절). 성도 관문도 문 칸의 대표 칸이 공격 측에 있다."""
+    b = bytearray(info); B = np.frombuffer(bytes(b[2048:2048 + 32768]), np.uint8).reshape(128, 128, 2).copy()
+    for cells in gate_cells.values():
+        y = min(c[1] for c in cells); node = tuple(B[WX - 1, y])
+        for c in cells: B[c] = node
+    b[2048:2048 + 32768] = B.tobytes(); return bytes(b)
 files = {'Stage': stage, 'XY': np.clip(np.round(cv.xy), 0, 65535).astype('<u2').tobytes(), 'Z': cv.z.astype('<u4').tobytes(),
          'Bmp2World': genmap.make_b2w(H, g.read(genmap.b2w_id(V))[:16]),
-         'CellDepth': genmap.make_celldepth(H), 'MapInfo': genmap.make_mapinfo(D, E, ty),
+         'CellDepth': genmap.make_celldepth(H), 'MapInfo': gate_west(genmap.make_mapinfo(D, E, ty)),
          'MiniMap': patch_g1t(g.tbl['MiniMap'][V], 'minimap'), 'MidMap': patch_g1t(g.tbl['MidMap'][V], 'midmap'),
          'Grids': gshift(0x414 + fb, H), 'GFlat': g.read(0x3de + fb), 'GStairs': gshift(0x3f9 + fb, HS),
          'ObjS12': objnew, 'ObjLZP': objlzp}
