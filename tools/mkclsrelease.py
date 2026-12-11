@@ -24,11 +24,20 @@ function HexToBytes($s) { $b = New-Object byte[] ($s.Length / 2); for ($i = 0; $
 function Same($buf, $off, $b) { for ($i = 0; $i -lt $b.Length; $i++) { if ($buf[$off + $i] -ne $b[$i]) { return $false } }; return $true }
 
 if ($Game -eq "") {
-    foreach ($c in @((Split-Path -Parent $here), $here, (Get-Location).Path)) {
+    $up = Split-Path -Parent $here
+    $up2 = ""
+    if ($up) { $up2 = Split-Path -Parent $up }
+    # 이 폴더는 맵 패치 묶음 안에 들어 있으므로 두 단계 위(게임 폴더 안에 묶음을 푼 경우)까지 본다
+    $cands = @($up, $up2, $here, (Get-Location).Path, "C:\Program Files (x86)\Steam\steamapps\common\San12WPK",
+               "D:\SteamLibrary\steamapps\common\San12WPK", "E:\SteamLibrary\steamapps\common\San12WPK",
+               "C:\Program Files (x86)\TecmoKoei\San12PK", "C:\Program Files (x86)\TecmoKoei\San12", "C:\Program Files\TecmoKoei\San12")
+    foreach ($c in $cands) {
         if ($c -and (Test-Path -LiteralPath (Join-Path $c $exeName))) { $Game = $c; break }
     }
 }
+if (($Game -eq "") -and ($Mode -eq "status")) { Write-Output "off"; exit 0 }
 if ($Game -eq "") { $Game = Read-Host "게임 폴더 경로를 입력하세요 ($exeName 가 있는 폴더)" }
+if (-not $Game) { Stop-Msg "게임 폴더를 찾지 못했습니다. 이 폴더를 게임 폴더 안에 넣고 다시 실행하거나, 경로를 입력해 주세요." }
 $Game = $Game.Trim('"')
 $exe = Join-Path $Game $exeName
 if ($Mode -eq "status") {
@@ -120,9 +129,12 @@ README = '''삼국지12 PK 코스트 모드 — 규칙 스크립트(.cls) 대응
   다른 판이면 적용기가 알아서 멈추고 아무것도 바꾸지 않습니다.
 
 적용
+  맵 변경 패치(v0.41 이상)의 「적용.bat」이 이 패치도 같이 넣습니다. 보통은 따로 할 일이 없습니다.
+  이 패치만 넣으려면:
   1. 게임을 끕니다.
-  2. 「적용.bat」을 실행합니다. 게임 폴더를 못 찾으면 경로를 물어봅니다.
-     (이 폴더를 게임 폴더 안에 넣고 실행하면 자동으로 찾습니다.)
+  2. 이 폴더의 「적용.bat」을 실행합니다. 게임 폴더를 못 찾으면 경로를 물어봅니다.
+     (묶음을 게임 폴더 안에 풀어 두면 자동으로 찾습니다.)
+  끝에 「실행 파일: 적용했습니다」(또는 「이미 적용되어 있습니다」)가 나와야 들어간 것입니다.
   하는 일:
     - 실행 파일에 연결을 넣습니다. 적용 전 실행 파일을 「San12PK CostMOD.exe.precls」로 남깁니다.
     - 게임 폴더에 SystemCLS.dll 이 없으면 넣습니다.
@@ -133,10 +145,16 @@ README = '''삼국지12 PK 코스트 모드 — 규칙 스크립트(.cls) 대응
   SystemCLS.dll 과 스크립트 파일은 남겨 둡니다(연결이 없으면 게임이 읽지 않습니다).
 
 맵 변경 패치와 같이 쓸 때
-  맵 변경 패치(v0.40 이상)의 「적용.bat」·「되돌리기.bat」은 이 패치가 들어 있던 실행 파일이면
-  끝난 뒤 이 패치를 알아서 다시 넣습니다. 따로 할 일은 없습니다.
-  (그보다 옛 맵 변경 패치를 쓰면 이 패치가 지워지니, 그 뒤에 이 패치의 「적용.bat」을 다시 실행하세요.)
-  두 패치를 모두 빼려면: 이 패치의 「되돌리기.bat」 → 맵 변경 패치의 「되돌리기.bat」 순서로.
+  맵 변경 패치(v0.41 이상)의 「적용.bat」은 2014년판 실행 파일이 있으면 이 패치를 같이 넣습니다.
+  맵 변경 패치의 「되돌리기.bat」은 이 패치가 들어 있었으면 그대로 남겨 둡니다.
+  이 패치를 빼고 맵 변경만 쓰려면: 이 「스크립트대응」 폴더를 지운 뒤 맵 변경 패치를 다시 적용하세요.
+  둘 다 빼려면: 이 패치의 「되돌리기.bat」 → 맵 변경 패치의 「되돌리기.bat」 순서로.
+
+잘 안 될 때
+  - 보물은 포로로 잡은 직후가 아니라 «다음 달 초»에 넘어갑니다.
+  - 게임을 「San12PK CostMOD.exe」로 실행해야 합니다. 다른 실행 파일(San12PK.exe 등)에는 들어가지 않습니다.
+  - 게임 폴더에 SystemCLS.dll 과 rules\\CLS\\Scenario0\\*.cls 가 있는지 확인하세요.
+  - 「적용.bat」을 다시 실행해 나오는 글을 그대로 알려 주세요.
 
 게임 안에서 확인한 것
   - 게임이 켜지고 규칙 엔진이 올라옴

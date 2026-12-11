@@ -549,19 +549,22 @@ $arc = Join-Path $dst $arcName
 Write-Host "게임 폴더: $Game"
 if (($Out -eq "") -and (Get-Process | Where-Object { $_.ProcessName -like "San12*" })) { Stop-Msg "게임이 실행 중입니다. 게임을 끄고 다시 실행하세요." }
 
-# 스크립트 대응 패치(「스크립트대응」 폴더, 2014년판 CostMOD 용)가 들어 있는 실행 파일이면 끝난 뒤 다시 넣는다
-# — 이 적용기는 실행 파일을 보관해 둔 원본에서 새로 만들기 때문에 그대로 두면 지워진다.
+# 스크립트 대응 패치(「스크립트대응」 폴더, 2014년판 San12PK CostMOD.exe 용)
+#   적용: 그 실행 파일이 있으면 맵 패치 뒤에 같이 넣는다.
+#   되돌리기: 들어 있었으면 끝난 뒤 다시 넣는다(이 적용기는 실행 파일을 보관해 둔 원본으로 돌리므로 그대로 두면 지워진다).
 $clsPatch = Join-Path (Join-Path $here "스크립트대응") "patch.ps1"
+$clsHave = (($Out -eq "") -and (Test-Path -LiteralPath $clsPatch) -and (Test-Path -LiteralPath (Join-Path $Game "San12PK CostMOD.exe")))
 $clsOn = $false
-if (($Out -eq "") -and (Test-Path -LiteralPath $clsPatch)) {
+if ($clsHave) {
     $clsOn = ((& powershell -NoProfile -ExecutionPolicy Bypass -File $clsPatch -Mode status -Game $Game | Select-Object -Last 1) -eq "on")
 }
-function Redo-Cls {
-    if (-not $clsOn) { return }
+function Redo-Cls([bool]$always) {
+    if (-not $clsHave) { return }
+    if (-not ($always -or $clsOn)) { return }
     Write-Host ""
-    Write-Host "스크립트 대응 패치가 들어 있던 실행 파일이라 다시 넣습니다..."
+    Write-Host "스크립트 대응 패치(보물몰수 등 rules\CLS 스크립트)를 넣습니다..."
     & powershell -NoProfile -ExecutionPolicy Bypass -File $clsPatch -Mode apply -Game $Game | ForEach-Object { Write-Host "  $_" }
-    if ($LASTEXITCODE -ne 0) { Write-Host "스크립트 대응 패치를 다시 넣지 못했습니다. 「스크립트대응」 폴더의 적용.bat 을 직접 실행해 보세요." -ForegroundColor Yellow }
+    if ($LASTEXITCODE -ne 0) { Write-Host "스크립트 대응 패치를 넣지 못했습니다. 「스크립트대응」 폴더의 적용.bat 을 직접 실행해 보세요." -ForegroundColor Yellow }
 }
 
 if ($Mode -eq "revert") {
@@ -605,7 +608,7 @@ if ($Mode -eq "revert") {
     }
     if (Test-Path -LiteralPath $arc) { Remove-Item -LiteralPath $arc -Force; Write-Host "$arcName 를 지웠습니다." }
     if ($bad -gt 0) { Stop-Msg "일부 실행 파일을 되돌리지 못했습니다." }
-    Redo-Cls
+    Redo-Cls $false
     Write-Host "되돌리기 완료." -ForegroundColor Green
     exit 0
 }
@@ -665,5 +668,5 @@ foreach ($j in $jobs) {
     [System.IO.File]::WriteAllBytes((Join-Path $dst $j[0]), $j[1])
     Write-Host "$($j[0]): 패치 완료. 원본은 $($j[0]).orig 로 보관했습니다."
 }
-Redo-Cls
+Redo-Cls $true
 Write-Host "적용 완료. 평소 쓰던 실행 파일로 게임을 실행하세요." -ForegroundColor Green
