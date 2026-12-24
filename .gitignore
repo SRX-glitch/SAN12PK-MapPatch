@@ -6,3 +6,6 @@ newmaps.json
 __pycache__/
 *.pyc
 other/
+tools/genedit/백업/
+tools/genedit/data/folder.txt
+tools/genedit/data/글자표.tbl
