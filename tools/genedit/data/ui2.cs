@@ -182,7 +182,7 @@ namespace GenEdit
                 Hook(n, delegate(int v) { if (curC >= 0) { f.Set(doc.P(0x82), curC * Doc.YR, v); CityRow(curC); } });
             }
             b.Controls.Add(U.Lab("재해", 12, 114, 48)); cIll.SetBounds(60, 114, 86, 24); cIll.DropDownStyle = ComboBoxStyle.DropDownList; cIll.Items.AddRange(Doc.IllNames); b.Controls.Add(cIll);
-            Label gn = U.Lab("성문과 관은 방어력입니다. 그 도시에 없는 것은 흐리게 보입니다.", 160, 114, 580); gn.ForeColor = Color.DimGray; b.Controls.Add(gn);
+            Label gn = U.Lab("흐린 성문·관은 이 전장에 없습니다.", 158, 114, 218); gn.ForeColor = Color.DimGray; b.Controls.Add(gn); BuildWar(b);
             cIll.SelectedIndexChanged += delegate { if (wload || curC < 0) return; doc.SetIll(curC, cIll.SelectedIndex); Enable(); };
             b = cFacBox = new GroupBox { Left = 0, Top = 250, Width = 760, Height = 128 }; pc.Controls.Add(b);
             for (int k = 0; k < 12; k++)
@@ -257,7 +257,7 @@ namespace GenEdit
                 cHead.Text = doc.Names["도시"][c] + "   —   " + (f < 0 ? "주인 없음" : doc.ForceName(f)) + (doc.CityGov[c] >= 0 ? "   —   태수 " + doc.Name(doc.CityGov[c]) : "");
                 foreach (KeyValuePair<Field, NumericUpDown> kv in nc) { int v = kv.Key.Get(y, c * Doc.YR); bool gate = Array.IndexOf(Doc.Gates, kv.Key) >= 0, none = gate && v < 0; kv.Value.Minimum = 0; kv.Value.Maximum = Math.Max(kv.Key.Max, v); kv.Value.Value = none ? 0 : v; kv.Value.Enabled = gate ? !none : f >= 0 || kv.Key == Doc.Order; }
                 if (cKind.Items.Count == 0) foreach (string x in doc.Names["도시종류"]) cKind.Items.Add(x);
-                cKind.SelectedIndex = Doc.CityKind.Get(y, c * Doc.YR); cIll.SelectedIndex = doc.Ill(c); KindNote(); TechHead();
+                cKind.SelectedIndex = Doc.CityKind.Get(y, c * Doc.YR); cIll.SelectedIndex = doc.Ill(c); KindNote(); TechHead(); ShowWar();
                 List<int> tk = doc.Techs(c); int keep = cTech.TopIndex; cTech.BeginUpdate(); cTech.Items.Clear(); string[] tn = doc.Names["도시기술"], td = doc.Names["도시기술설명"], ne = doc.Names["도시기술조건"];
                 for (int k = 0; k < tn.Length; k++) { bool has = tk.Contains(k), real = !doc.TechName(k).EndsWith("번 기술"); if (real || has) cTech.Items.Add(new Item(k, (k < ne.Length && ne[k] != "" ? ne[k] + "   " : "") + doc.TechName(k) + (real ? "  —  " + td[k] : "")), has); }
                 cTech.EndUpdate(); if (keep > 0) cTech.TopIndex = keep;
@@ -395,7 +395,7 @@ namespace GenEdit
                 d.Text = "덮어쓸 시나리오 고르기"; if (d.ShowDialog(this) != DialogResult.OK) return;
                 string n = Path.GetFileName(d.Result), t = Doc.ReadTitle(d.Result, cp);
                 if (MessageBox.Show(this, n + " 「" + t + "」 자리를 지금 내용 「" + doc.Title + "」(으)로 덮어씁니다.\n원래 내용은 먼저 백업합니다. 계속할까요?", "덮어쓰기 확인", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-                try { doc.SaveToSlot(d.Result, backups, baseData); } catch (Exception e) { MessageBox.Show(this, "저장하지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return; }
+                if (!WarReady()) return; try { doc.SaveToSlot(d.Result, backups, baseData); } catch (Exception e) { MessageBox.Show(this, "저장하지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return; }
                 if (OpenPath(d.Result)) Say(n + " 자리에 저장하고, 그 파일을 열었습니다.", false);
             }
         }

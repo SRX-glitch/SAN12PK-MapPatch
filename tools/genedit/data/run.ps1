@@ -38,7 +38,7 @@ function Find-Game {
 
 try {
     $refs = "System.Windows.Forms", "System.Drawing", "System.Core"
-    Add-Type -Path (Join-Path $here "core.cs"), (Join-Path $here "core2.cs"), (Join-Path $here "core3.cs"), (Join-Path $here "core4.cs"), (Join-Path $here "core5.cs"), (Join-Path $here "core6.cs"), (Join-Path $here "ui.cs"), (Join-Path $here "ui2.cs"), (Join-Path $here "ui3.cs"), (Join-Path $here "ui4.cs"), (Join-Path $here "ui5.cs"), (Join-Path $here "ui6.cs"), (Join-Path $here "ui7.cs"), (Join-Path $here "ui8.cs"), (Join-Path $here "ui9.cs"), (Join-Path $here "ui10.cs") -ReferencedAssemblies $refs -WarningAction SilentlyContinue
+    Add-Type -Path (Join-Path $here "core.cs"), (Join-Path $here "core2.cs"), (Join-Path $here "core3.cs"), (Join-Path $here "core4.cs"), (Join-Path $here "core5.cs"), (Join-Path $here "core6.cs"), (Join-Path $here "core7.cs"), (Join-Path $here "core8.cs"), (Join-Path $here "ui.cs"), (Join-Path $here "ui2.cs"), (Join-Path $here "ui3.cs"), (Join-Path $here "ui4.cs"), (Join-Path $here "ui5.cs"), (Join-Path $here "ui6.cs"), (Join-Path $here "ui7.cs"), (Join-Path $here "ui8.cs"), (Join-Path $here "ui9.cs"), (Join-Path $here "ui10.cs"), (Join-Path $here "ui11.cs") -ReferencedAssemblies $refs -WarningAction SilentlyContinue
     $dir = Find-Game
     if ($dir) { $g = [string]$dir } else { $g = [NullString]::Value }
     [GenEdit.Shell]::Run($g, $here, (Join-Path (Split-Path -Parent $here) "백업"))

@@ -673,11 +673,19 @@ namespace GenEdit
                 if (CityKind.Get(y, c * YR) != CityKind.Get(y0, c * YR)) p.Add("종류 " + Names["도시종류"][CityKind.Get(y0, c * YR)] + " → " + Names["도시종류"][CityKind.Get(y, c * YR)]);
                 if (Ill(c) != o.Ill(c)) p.Add("재해 " + IllNames[o.Ill(c)] + " → " + IllNames[Ill(c)]);
                 List<int> tn = Techs(c), t0 = o.Techs(c); foreach (int v in t0) if (!tn.Contains(v)) p.Add("기술 뺌: " + TechName(v)); foreach (int v in tn) if (!t0.Contains(v)) p.Add("기술 넣음: " + TechName(v)); if (TechOff(c) && !tn.Exists(delegate(int v) { return !t0.Contains(v); }) && !t0.Exists(delegate(int v) { return !tn.Contains(v); })) p.Add("게임 속 기술 설명을 지금 기술에 맞춤");
-                foreach (Field x in CityNums) { int a = x.Get(y0, c * YR), b = x.Get(y, c * YR); if (a != b) p.Add(x.Label + " " + a + " → " + b); }
+                { int a = ArtNo.Get(y0, c * YR), b = ArtNo.Get(y, c * YR); if (a != b) p.Add("도시 그림 " + ArtText(a - 1) + " → " + ArtText(b - 1)); }
+                { int a = MaxFac.Get(y0, c * YR), b = MaxFac.Get(y, c * YR); if (a != b) p.Add("시설 칸 수 " + a + " → " + b); }
+                bool war = false; foreach (bool two in new bool[] { false, true }) if (War(c, two) != o.War(c, two)) { war = true; p.Add((two ? "두 번째 전장 " : "전장 ") + o.WarName(o.War(c, two)) + " → " + WarName(War(c, two)) + " (" + WarParts(War(c, two)) + ")"); }
+                foreach (Field x in CityNums) { int a = x.Get(y0, c * YR), b = x.Get(y, c * YR); if (a != b && !(war && (a < 0 || b < 0))) p.Add(x.Label + " " + a + " → " + b); }
                 for (int k = 0; k < 12; k++) if (Facility(c, k) != o.Facility(c, k)) p.Add("시설 " + (k + 1) + " " + o.FacName(o.Facility(c, k)) + " → " + FacName(Facility(c, k)));
                 if (p.Count > 0) r.Add(Names["도시"][c] + ": " + string.Join(", ", p.ToArray()));
             }
             return r;
+        }
+        string ArtText(int n)
+        {
+            if (n < 0) return "공통 그림"; List<string> l = new List<string>(); for (int c = 0; c < NC; c++) if (CityArt.Orig[c] == n) l.Add(Names["도시"][c]);
+            return n + "번 (" + string.Join("·", l.ToArray()) + ")";
         }
         Doc Old()
         {
@@ -707,7 +715,7 @@ namespace GenEdit
             Doc t = new Doc { Path = target, Disk = File.ReadAllBytes(target) }; bool sv;
             try { Layout(t.Disk, out sv); } catch (Exception) { throw new Exception("고른 파일은 삼국지12 시나리오나 세이브가 아닙니다. 덮어쓰지 않았습니다."); }
             if (sv != IsSave) throw new Exception(IsSave ? "시나리오 파일에 세이브를 덮어쓸 수 없습니다." : "세이브 파일에 시나리오를 덮어쓸 수 없습니다.");
-            Allowed(delegate { t.Backup(root); }); Swap(target, data);
+            Allowed(delegate { t.Backup(root); }); Swap(target, data); t.Note(root, data);
         }
         static void WriteNew(string path, byte[] data)
         {

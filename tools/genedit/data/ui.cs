@@ -283,20 +283,35 @@ namespace GenEdit
     }
 
     // 백업에서 되돌리기
+    // 거쳐 온 상태를 새것부터 보여 주고 하나를 고른다
     public class BackupDialog : Form
     {
-        public string Result;
-        public BackupDialog(string dir)
+        public string Result; List<Past> all; Doc doc, baseData; ListView lv = new ListView(); TextBox t = new TextBox(); Button ok; const int Most = 400;
+        public BackupDialog(Doc d, Doc b, string dir)
         {
-            U.Dialog(this, "백업에서 되돌리기", 380, 400);
-            ListBox lb = new ListBox(); lb.SetBounds(12, 40, 356, 306); lb.IntegralHeight = false;
-            Controls.Add(new Label { Text = "저장하기 직전 상태들입니다. 되돌릴 때를 고르세요.", Left = 12, Top = 12, Width = 356, Height = 22 });
-            List<string> fs = new List<string>(Directory.Exists(dir) ? Directory.GetFiles(dir, "*.bak") : new string[0]);
-            fs.Sort(delegate(string a, string b) { return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)); });
-            for (int i = 0; i < fs.Count; i++) lb.Items.Add(new Item(i, File.GetLastWriteTime(fs[i]).ToString("yyyy-MM-dd HH:mm:ss")));
-            Button ok = U.Btn("되돌리기", 180, 358, 90, 30), ca = U.Btn("취소", 278, 358, 90, 30); ca.DialogResult = DialogResult.Cancel; CancelButton = ca;
-            ok.Click += delegate { Item x = lb.SelectedItem as Item; if (x != null) { Result = fs[x.V]; DialogResult = DialogResult.OK; } };
-            Controls.AddRange(new Control[] { lb, ok, ca });
+            doc = d; baseData = b; U.Dialog(this, "백업에서 되돌리기", 860, 560); all = Past.Load(dir, d, b); all.Reverse();
+            Controls.Add(new Label { Text = "이 파일이 거쳐 온 상태입니다. 위가 새것입니다. 되돌릴 상태를 고르면 아래에 자세한 내용이 나옵니다.", Left = 12, Top = 12, Width = 836, Height = 22 });
+            lv.SetBounds(12, 38, 836, 220); lv.View = View.Details; lv.FullRowSelect = true; lv.HideSelection = false; lv.MultiSelect = false; lv.HeaderStyle = ColumnHeaderStyle.Nonclickable; lv.Columns.Add("만든 때", 126); lv.Columns.Add("그때 바꾼 내용", 684);
+            foreach (Past p in all) { ListViewItem x = new ListViewItem(new string[] { p.First ? "원본" : p.When, (p.Now ? "[지금 파일] " : "") + p.Head }); x.Tag = p; if (p.Now) x.ForeColor = Color.DimGray; else if (p.First) x.ForeColor = Color.RoyalBlue; lv.Items.Add(x); }
+            t.SetBounds(12, 266, 836, 246); t.Multiline = true; t.ReadOnly = true; t.ScrollBars = ScrollBars.Vertical; t.BackColor = Color.White;
+            ok = U.Btn("되돌리기", 660, 520, 90, 30); Button ca = U.Btn("취소", 758, 520, 90, 30); ca.DialogResult = DialogResult.Cancel; CancelButton = ca; ok.Enabled = false;
+            ok.Click += delegate { Past p = Pick; if (p != null && !p.Now) { Result = p.Bak; DialogResult = DialogResult.OK; } };
+            lv.SelectedIndexChanged += delegate { Info(); }; Controls.AddRange(new Control[] { lv, t, ok, ca }); if (all.Count == 1) t.Text = "아직 이 편집기로 고친 적이 없어서 되돌릴 백업이 없습니다."; else lv.Items[0].Selected = true;
+        }
+        Past Pick { get { return lv.SelectedItems.Count == 0 ? null : (Past)lv.SelectedItems[0].Tag; } }
+        public void Select(int i) { lv.Items[i].Selected = true; }
+        public string Detail { get { return t.Text; } }
+        static string Lines(List<string> l) { string s = ""; for (int i = 0; i < l.Count && i < Most; i++) s += "  " + l[i] + "\r\n"; return l.Count > Most ? s + "  … 외 " + (l.Count - Most) + "건\r\n" : s; }
+        void Info()
+        {
+            Past p = Pick; ok.Enabled = p != null && !p.Now; if (p == null) return; string s = "";
+            if (!p.Now)
+            {
+                if (p.Back.Count == 0 && p.Id != Doc.Hash(doc.Disk)) try { p.Back = Doc.Between(doc.Disk, p.Data, doc.Path, doc.Cp, baseData); } catch (Exception) { p.Back.Add("비교하지 못했습니다."); }
+                s = p.Back.Count == 0 ? "■ 지금 파일과 내용이 같습니다.\r\n\r\n" : "■ 여기로 되돌리면 이렇게 바뀝니다 (지금 → 되돌린 뒤)\r\n" + Lines(p.Back) + "\r\n";
+            }
+            if (p.First) s += "■ 원본입니다. 이 편집기로 처음 고치기 전의 파일입니다."; else s += "■ " + p.When + " 에 바꾼 내용" + (p.Outside ? " (게임이나 다른 프로그램이 바꾼 것이 들어 있습니다)" : "") + "\r\n" + (p.SameAs != null ? "  " + p.Head + "\r\n" : "") + Lines(p.Changes);
+            t.Text = s;
         }
     }
 
@@ -569,7 +584,7 @@ namespace GenEdit
 
         void Enable()
         {
-            bool o = doc != null, c = o && cur >= 0; save.Enabled = o && (doc.AnyChange || doc.TechOffs > 0); back.Enabled = o && steps.Count > 0; restore.Enabled = saveNew.Enabled = o; bulk.Enabled = undo.Enabled = c && tabs.SelectedIndex == 0; right.Enabled = c;
+            bool o = doc != null, c = o && cur >= 0; save.Enabled = o && (doc.AnyChange || doc.TechOffs > 0 || warLack); back.Enabled = o && steps.Count > 0; restore.Enabled = saveNew.Enabled = o; bulk.Enabled = undo.Enabled = c && tabs.SelectedIndex == 0; right.Enabled = c;
             Text = "삼국지12 PK 편집기" + (o ? " — " + (doc.IsSave ? "세이브" : "시나리오") + " 「" + doc.Title + "」 " + Path.GetFileName(doc.Path) + (save.Enabled ? "  (저장 안 됨)" : "") : "");
         }
 
@@ -703,7 +718,7 @@ namespace GenEdit
             }
             fState.Items.Clear(); fState.Items.Add(new Item(-2, "모든 신분")); for (int i = 0; i < 6; i++) fState.Items.Add(new Item(i, doc.Names["신분"][i])); fState.SelectedIndex = 0;
             q.Text = ""; fKind.SelectedIndex = 0; fChg.Checked = false; loading = false;
-            FillForceFilter(); Refill(); WorldFill(); Enable(); ArtDoc(); int off = doc.TechOffs; Say("열었습니다: " + p + (off > 0 ? "   게임 속 기술 설명이 옛것인 도시가 " + off + "곳 있습니다. [저장]을 누르면 맞춥니다." : ""), false); return true;
+            FillForceFilter(); Refill(); WorldFill(); WarLook(); Enable(); ArtDoc(); int off = doc.TechOffs; Say("열었습니다: " + p + (off > 0 ? "   게임 속 기술 설명이 옛것인 도시가 " + off + "곳 있습니다. [저장]을 누르면 맞춥니다." : ""), false); if (warLack) Say("이 파일은 두 도시가 같은 전장을 쓰는데 실행 파일에 전장 기능이 없습니다. [저장]을 누르면 넣습니다.", true); return true;
         }
 
         bool Save()
@@ -711,7 +726,7 @@ namespace GenEdit
             if (doc == null) return false;
             if (cur >= 0) Settle();
             if (Blocked()) return false;
-            List<string> df = doc.DiffWorld(); int nw = df.Count; List<string> dg = doc.Diff(); df.AddRange(dg); if (df.Count == 0) { Say("바뀐 내용이 없습니다.", false); return true; }
+            List<string> df = doc.DiffWorld(); int nw = df.Count; List<string> dg = doc.Diff(); df.AddRange(dg); if (!WarReady()) return false; if (df.Count == 0) { Enable(); Say("바뀐 내용이 없습니다.", false); return true; }
             using (SaveDialog d = new SaveDialog(df, "도시·세력·시나리오 " + nw + "건, 무장 " + dg.Count + "명이 바뀝니다.", doc.Path)) if (d.ShowDialog(this) != DialogResult.OK) return false;
             try { doc.Save(backups); } catch (Exception e) { MessageBox.Show(this, "저장하지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return false; }
             WorldFill(); Refill(); Enable(); g.Invalidate(); Say("저장했습니다. 백업도 만들었습니다.", false); return true;
@@ -722,7 +737,7 @@ namespace GenEdit
         {
             if (doc == null || Blocked()) return;
             using (SaveFileDialog d = new SaveFileDialog { Title = "새 파일로 저장 (원본은 그대로 둡니다)", Filter = doc.IsSave ? "삼국지12 세이브 (*.S12)|*.S12" : "삼국지12 시나리오 (*.dat)|*.dat", FileName = Path.GetFileName(doc.Path), InitialDirectory = lastDir ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), RestoreDirectory = true, OverwritePrompt = true })
-                if (d.ShowDialog(this) == DialogResult.OK) SaveNew(d.FileName);
+                if (d.ShowDialog(this) == DialogResult.OK && WarReady()) SaveNew(d.FileName);
         }
         public bool SaveNew(string p)
         {
@@ -735,7 +750,8 @@ namespace GenEdit
         void Restore()
         {
             if (doc.AnyChange && MessageBox.Show(this, "저장하지 않은 내용은 사라집니다. 계속할까요?", "삼국지12 PK 편집기", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-            using (BackupDialog d = new BackupDialog(doc.BackupDir(backups)))
+            BackupDialog d; Cursor = Cursors.WaitCursor; try { d = new BackupDialog(doc, baseData, doc.BackupDir(backups)); } catch (Exception e) { MessageBox.Show(this, "백업을 읽지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return; } finally { Cursor = Cursors.Default; }
+            using (d)
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 try { doc.Restore(d.Result, backups); } catch (Exception e) { MessageBox.Show(this, "되돌리지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return; }

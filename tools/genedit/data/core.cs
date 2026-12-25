@@ -207,11 +207,12 @@ namespace GenEdit
             throw new Exception("삼국지12 PK 시나리오나 세이브 파일이 아닙니다.");
         }
 
-        public static Doc Open(string path, Codec cp, Doc baseData)
+        public static Doc Open(string path, Codec cp, Doc baseData) { return Open(path, File.ReadAllBytes(path), cp, baseData); }
+        public static Doc Open(string path, byte[] data, Codec cp, Doc baseData)
         {
             Doc x = new Doc();
             x.Path = path; x.Cp = cp;
-            x.Disk = File.ReadAllBytes(path);
+            x.Disk = data;
             foreach (Section s in Layout(x.Disk, out x.IsSave)) { s.Plain = Crypt(x.Disk, s.Off, s.Size); s.Orig = (byte[])s.Plain.Clone(); x.Sec[s.Id] = s; }
             if (!x.Sec.ContainsKey(SecGen) || x.Sec[SecGen].Size != Rec * Count) throw new Exception("무장 자료를 찾지 못했습니다. PK 판 파일인지 확인해 주세요.");
             x.Gen = (byte[])x.Sec[SecGen].Plain.Clone();
@@ -478,7 +479,7 @@ namespace GenEdit
         byte[] Tab { get { byte[] t = Sec.ContainsKey(SecTech) ? Sec[SecTech].Plain : Tab0; return t != null && t.Length == NC * MaxTech * TT ? t : null; } }
         public bool TechOff(int c)
         {
-            byte[] t = Tab; if (t == null) return false;
+            byte[] t = Tab; if (t == null || plainTech) return false;
             for (int k = 0; k < MaxTech; k++) if ((I32(t, (c * MaxTech + k) * TT) >> 12 & 0xff) != (I32(P(0x82), c * YR + 0x3c + 4 * k) & 0xff)) return true;
             return false;
         }
@@ -544,7 +545,7 @@ namespace GenEdit
             if (!Same(File.ReadAllBytes(Path), Disk)) throw new Exception("파일을 연 뒤에 다른 프로그램이 이 파일을 바꿨습니다. 파일을 다시 열어 주세요. 저장하지 않았습니다.");
             Allowed(delegate { Backup(root); });
             Swap(Path, data);
-            Disk = data;
+            Disk = data; Note(root, data);
         }
 
         // 옆에 새로 써서 확인한 다음 바꿔치기한다

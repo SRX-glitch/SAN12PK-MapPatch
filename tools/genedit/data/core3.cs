@@ -19,7 +19,8 @@ namespace GenEdit
         // 표 바로 앞 96바이트. 확인한 PK 실행 파일(일본판·스팀판·와룡패치 두 가지)에서 모두 같고 한 번만 나온다
         static readonly int[] Front = { 87, 91, 2, 5, 8, 10, 12, 18, 22, 25, 28, 31, 34, 38, 42, 43, 44, 48, 55, 61, 83, 87, 91, 95 };
 
-        public string Path; public byte[] Disk; public int At; public int[] Now; public ArtHook Hook;
+        public string Path; public byte[] Disk; public int At; public int[] Now; public ArtHook Hook; public WarHook War;
+        public bool WarOn { get { return War != null && War.On; } }
         public bool Hooked { get { return Hook != null && Hook.On; } }
         public bool CanHook { get { return Hook != null; } }
 
@@ -38,7 +39,7 @@ namespace GenEdit
             if (at < 0) return null;
             int[] n = new int[40]; Buffer.BlockCopy(d, at, n, 0, 160);
             foreach (int v in n) if (v < 0 || v >= Pics) return null;
-            return new CityArt { Path = path, Disk = d, At = at, Now = n, Hook = ArtHook.Look(d, at) };
+            return new CityArt { Path = path, Disk = d, At = at, Now = n, Hook = ArtHook.Look(d, at), War = WarHook.Look(d, at) };
         }
 
         public static List<CityArt> Find(string game)
@@ -56,19 +57,21 @@ namespace GenEdit
         public bool Steam { get { return FileName.StartsWith("San12WPK", StringComparison.OrdinalIgnoreCase); } }
 
         public byte[] Build(int[] table) { return Build(table, Hooked); }
-        public byte[] Build(int[] table, bool hook)
+        public byte[] Build(int[] table, bool hook) { return Build(table, hook, WarOn); }
+        public byte[] Build(int[] table, bool hook, bool war)
         {
             if (table.Length != 40) throw new Exception("그림 표의 크기가 다릅니다.");
             foreach (int v in table) if (v < 0 || v >= Pics) throw new Exception("없는 그림 번호입니다: " + v);
             byte[] o = (byte[])Disk.Clone(); Buffer.BlockCopy(table, 0, o, At, 160);
             if (hook && Hook == null) throw new Exception(FileName + " 에는 시나리오별 그림 기능을 넣을 수 없습니다.");
-            if (Hook != null) Hook.Write(o, hook); return o;
+            if (war && War == null) throw new Exception(FileName + " 에는 전장 기능을 넣을 수 없습니다.");
+            if (Hook != null) Hook.Write(o, hook); if (War != null) War.Write(o, war); return o;
         }
 
         // 도시 그림만 다른 같은 실행 파일은 백업을 한 번만 만든다(30MB 안팎). 백업은 도시 그림에 손대기 전 모습으로 맞춘다
         public string Backup(string root)
         {
-            byte[] o = Build(Orig, false); string id; using (SHA1 s = SHA1.Create()) id = BitConverter.ToString(s.ComputeHash(o)).Replace("-", "").ToLower().Substring(0, 12);
+            byte[] o = Build(Orig, false, false); string id; using (SHA1 s = SHA1.Create()) id = BitConverter.ToString(s.ComputeHash(o)).Replace("-", "").ToLower().Substring(0, 12);
             string dir = System.IO.Path.Combine(root, "실행파일"), p = System.IO.Path.Combine(dir, FileName + "." + id + ".bak"); Directory.CreateDirectory(dir);
             if (File.Exists(p) && Doc.Same(File.ReadAllBytes(p), o)) return p;
             File.WriteAllBytes(p, o); if (!Doc.Same(File.ReadAllBytes(p), o)) throw new Exception("실행 파일의 백업을 만들지 못했습니다. 아무것도 바꾸지 않았습니다.");
@@ -77,12 +80,13 @@ namespace GenEdit
 
         // 고친 시나리오·세이브와 실행 파일을 함께 쓴다. 중간에 실패하면 이미 쓴 파일을 되돌린다. table 이 지금과 같으면 실행 파일은 두고 칸 수만 맞춘다
         public void Apply(int[] table, List<Doc> docs, string root) { Apply(table, docs, root, Hooked); }
-        public void Apply(int[] table, List<Doc> docs, string root, bool hook)
+        public void Apply(int[] table, List<Doc> docs, string root, bool hook) { Apply(table, docs, root, hook, WarOn); }
+        public void Apply(int[] table, List<Doc> docs, string root, bool hook, bool war)
         {
             string g = Doc.RunningGame(); string me = System.IO.Path.GetFileNameWithoutExtension(Path);
             if (g == null) foreach (Process p in Process.GetProcesses()) if (string.Equals(p.ProcessName, me, StringComparison.OrdinalIgnoreCase)) g = p.ProcessName;
             if (g != null) throw new Exception("게임이 켜져 있습니다 (" + g + "). 게임을 끄고 다시 해 주세요.");
-            byte[] nx = Build(table, hook); bool exe = !Doc.Same(nx, Disk);
+            byte[] nx = Build(table, hook, war); bool exe = !Doc.Same(nx, Disk);
             List<string> paths = new List<string>(); List<byte[]> old = new List<byte[]>(), data = new List<byte[]>();
             foreach (Doc d in docs) { paths.Add(d.Path); old.Add(d.Disk); data.Add(d.Build()); }
             if (exe) { paths.Add(Path); old.Add(Disk); data.Add(nx); }
@@ -100,7 +104,8 @@ namespace GenEdit
                 for (int i = done; i >= 0; i--) try { if (!Doc.Same(File.ReadAllBytes(paths[i]), old[i])) Doc.Swap(paths[i], old[i]); } catch (Exception) { bad.Add(paths[i]); }
                 throw new Exception(e.Message + "\n" + paths[done] + "\n\n" + (bad.Count == 0 ? "모든 파일을 바꾸기 전으로 되돌렸습니다." : "되돌리지 못한 파일이 있습니다. «백업» 폴더에서 되돌려 주세요.\n" + string.Join("\n", bad.ToArray())));
             }
-            if (exe) { Disk = nx; Now = (int[])table.Clone(); if (Hook != null) Hook.On = hook; }
+            for (int i = 0; i < docs.Count; i++) docs[i].Note(root, data[i]);
+            if (exe) { Disk = nx; Now = (int[])table.Clone(); if (Hook != null) Hook.On = hook; if (War != null) War.On = war; }
         }
 
         // 그림 20장을 작게 줄여 읽는다. 없는 그림은 null
