@@ -71,7 +71,7 @@ namespace GenEdit
 
     public partial class Shell
     {
-        void BuildPack() { Button b = U.Btn("다른 자료 가져오기…", 786, 8, 136, 32); Controls.Add(b); status.Left = 932; status.Width = ClientSize.Width - 940; b.Click += delegate { AskPack(); }; }
+        void BuildPack() { Button b = U.Btn("다른 자료 가져오기…", 830, 8, 132, 32); Controls.Add(b); status.Left = 970; status.Width = ClientSize.Width - 978; b.Click += delegate { AskPack(); }; }
         public PackDialog NewPack() { return new PackDialog(doc, game, cp, tabs.SelectedIndex == 0, delegate(string what, Action a) { return Try(what, a); }); }
         void AskPack() { if (doc == null) { Say("먼저 [파일 열기]로 시나리오나 세이브를 열어 주세요.", true); return; } if (cur >= 0) Settle(); using (PackDialog d = NewPack()) d.ShowDialog(this); }
     }

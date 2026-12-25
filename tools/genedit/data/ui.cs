@@ -18,7 +18,7 @@ namespace GenEdit
         Dictionary<int, Bitmap> cache = new Dictionary<int, Bitmap>();
         public List<int> Ids = new List<int>();
 
-        static byte[] At(FileStream f, long o, int n)
+        internal static byte[] At(FileStream f, long o, int n)
         {
             byte[] b = new byte[n]; f.Seek(o, SeekOrigin.Begin);
             int g = 0; while (g < n) { int r = f.Read(b, g, n - g); if (r <= 0) throw new Exception("파일이 짧습니다."); g += r; }
@@ -198,7 +198,15 @@ namespace GenEdit
     // 도시로 옮기기
     public class CityDialog : Form
     {
-        public int Result = -1; ListBox lb = new ListBox();
+        public int Result = -1; public ListBox lb = new ListBox(); public CheckBox show = new CheckBox();      // show: 미등장·미발견 무장도 재야로
+        // 무장 옮기기: 주인 없는 도시도 나온다
+        public CityDialog(Doc d, string who, List<int> l) : this(d, who)
+        {
+            bool hid = l.Exists(delegate(int i) { return Schema.ByKey["신분"].Get(d.Gen, i * Doc.Rec) < 2; });
+            ClientSize = new Size(440, 480); foreach (Control b in Controls) if (b is Button) b.Left += 80; Label t = (Label)Controls[0]; t.Width = 416; t.Height = 72; t.Text = who + "을(를) 옮길 도시를 고르세요.\n주인 있는 도시: 그 세력의 일반 무장 (새 세력이면 충성 100)\n주인 없는 도시: 재야" + (hid ? "\n   (미등장·미발견은 신분은 그대로, 나올 도시만 바뀜)" : "");
+            show.Text = "주인 없는 도시면 미등장·미발견도 바로 재야로"; show.SetBounds(12, 86, 416, 22); show.Visible = hid; Controls.Add(show);
+            int y = hid ? 112 : 70; lb.SetBounds(12, y, 416, 426 - y); lb.Items.Clear(); for (int i = 0; i < Doc.NC; i++) lb.Items.Add(new Item(i, d.CityLabel(i)));
+        }
         public CityDialog(Doc d, string who)
         {
             U.Dialog(this, "다른 도시로 옮기기", 360, 480);
@@ -363,7 +371,7 @@ namespace GenEdit
         string game, backups; Codec cp; Doc doc, baseData; Faces faces;
         TextBox q = new TextBox(); ComboBox fForce = new ComboBox(), fState = new ComboBox(), fKind = new ComboBox(); CheckBox fChg = new CheckBox();
         DataGridView g = new DataGridView(); Label count = new Label(), role = new Label(), state = new Label(), status = new Label();
-        PictureBox pic = new PictureBox(); Panel right = new Panel(); Button save, undo, bulk, restore, move;
+        PictureBox pic = new PictureBox(); Panel right = new Panel(); Button save, saveNew, undo, bulk, restore, move;
         List<int> rows = new List<int>(); int sortCol = 0; bool sortDesc; int cur = -1; bool loading;
         Dictionary<string, Control> ed = new Dictionary<string, Control>(); HashSet<string> bad = new HashSet<string>();
         static readonly string[] Cols = { "번호", "이름", "소속", "신분", "통솔", "무력", "지력", "정치", "병과", "전법", "충성" };
@@ -395,11 +403,11 @@ namespace GenEdit
 
         void BuildTop()
         {
-            Button op = U.Btn("파일 열기", 10, 8, 90, 32); save = U.Btn("저장", 106, 8, 80, 32); restore = U.Btn("백업에서 되돌리기", 192, 8, 130, 32);
-            bulk = U.Btn("고른 무장 한꺼번에 고치기", 338, 8, 180, 32); undo = U.Btn("고른 무장 원래대로", 524, 8, 140, 32);
-            back = U.Btn("방금 작업 취소", 670, 8, 110, 32); back.Click += delegate { StepBack(); };
-            status.SetBounds(790, 8, 600, 32); status.TextAlign = ContentAlignment.MiddleLeft; status.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; status.AutoEllipsis = true;
-            Controls.AddRange(new Control[] { op, save, restore, bulk, undo, back, status });
+            Button op = U.Btn("파일 열기", 10, 8, 80, 32); save = U.Btn("저장", 94, 8, 60, 32); saveNew = U.Btn("새 파일로 저장…", 158, 8, 112, 32); saveNew.Click += delegate { AskNewFile(); }; restore = U.Btn("백업에서 되돌리기", 274, 8, 126, 32);
+            bulk = U.Btn("고른 무장 한꺼번에 고치기", 412, 8, 172, 32); undo = U.Btn("고른 무장 원래대로", 588, 8, 130, 32);
+            back = U.Btn("방금 작업 취소", 722, 8, 104, 32); back.Click += delegate { StepBack(); };
+            status.SetBounds(912, 8, 478, 32); status.TextAlign = ContentAlignment.MiddleLeft; status.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; status.AutoEllipsis = true;
+            Controls.AddRange(new Control[] { op, save, saveNew, restore, bulk, undo, back, status });
             op.Click += delegate { OpenAsk(); }; save.Click += delegate { Save(); };
             restore.Click += delegate { Restore(); }; bulk.Click += delegate { Bulk(); }; undo.Click += delegate { Undo(); };
         }
@@ -561,7 +569,7 @@ namespace GenEdit
 
         void Enable()
         {
-            bool o = doc != null, c = o && cur >= 0; save.Enabled = o && doc.AnyChange; back.Enabled = o && steps.Count > 0; restore.Enabled = o; bulk.Enabled = undo.Enabled = c && tabs.SelectedIndex == 0; right.Enabled = c;
+            bool o = doc != null, c = o && cur >= 0; save.Enabled = o && (doc.AnyChange || doc.TechOffs > 0); back.Enabled = o && steps.Count > 0; restore.Enabled = saveNew.Enabled = o; bulk.Enabled = undo.Enabled = c && tabs.SelectedIndex == 0; right.Enabled = c;
             Text = "삼국지12 PK 편집기" + (o ? " — " + (doc.IsSave ? "세이브" : "시나리오") + " 「" + doc.Title + "」 " + Path.GetFileName(doc.Path) + (save.Enabled ? "  (저장 안 됨)" : "") : "");
         }
 
@@ -639,12 +647,12 @@ namespace GenEdit
         void MoveSel()
         {
             List<int> l = Selected(); if (!l.Contains(cur)) { l.Clear(); l.Add(cur); }
-            using (CityDialog d = new CityDialog(doc, l.Count == 1 ? doc.Name(cur) : "고른 무장 " + l.Count + "명"))
+            using (CityDialog d = new CityDialog(doc, l.Count == 1 ? doc.Name(l[0]) : "고른 무장 " + l.Count + "명", l))
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 Step("무장 옮기기"); List<string> no = new List<string>(); int ok = 0;
-                foreach (int i in l) try { doc.MoveTo(i, d.Result); ok++; } catch (Exception e) { no.Add(e.Message); }
-                Mark(); WorldFill(); Refill(); ShowGen(cur); After(); g.Invalidate(); Say(ok + "명을 옮겼습니다." + (no.Count > 0 ? " 옮기지 못한 무장 " + no.Count + "명." : ""), no.Count > 0);
+                foreach (int i in l) try { doc.MoveTo(i, d.Result, d.show.Checked); ok++; } catch (Exception e) { no.Add(e.Message); }
+                Mark(); WorldFill(); Refill(); ShowGen(cur); After(); g.Invalidate(); Say(ok + "명을 " + doc.Names["도시"][d.Result] + "(으)로 옮겼습니다." + (no.Count > 0 ? " 옮기지 못한 무장 " + no.Count + "명." : ""), no.Count > 0);
                 if (no.Count > 0) { if (no.Count > 15) { int m = no.Count - 15; no.RemoveRange(15, m); no.Add("… 외 " + m + "명"); } MessageBox.Show(this, string.Join("\n", no.ToArray()), "옮기지 못한 무장"); }
             }
         }
@@ -695,7 +703,7 @@ namespace GenEdit
             }
             fState.Items.Clear(); fState.Items.Add(new Item(-2, "모든 신분")); for (int i = 0; i < 6; i++) fState.Items.Add(new Item(i, doc.Names["신분"][i])); fState.SelectedIndex = 0;
             q.Text = ""; fKind.SelectedIndex = 0; fChg.Checked = false; loading = false;
-            FillForceFilter(); Refill(); WorldFill(); Enable(); ArtDoc(); Say("열었습니다: " + p, false); return true;
+            FillForceFilter(); Refill(); WorldFill(); Enable(); ArtDoc(); int off = doc.TechOffs; Say("열었습니다: " + p + (off > 0 ? "   게임 속 기술 설명이 옛것인 도시가 " + off + "곳 있습니다. [저장]을 누르면 맞춥니다." : ""), false); return true;
         }
 
         bool Save()
@@ -707,6 +715,21 @@ namespace GenEdit
             using (SaveDialog d = new SaveDialog(df, "도시·세력·시나리오 " + nw + "건, 무장 " + dg.Count + "명이 바뀝니다.", doc.Path)) if (d.ShowDialog(this) != DialogResult.OK) return false;
             try { doc.Save(backups); } catch (Exception e) { MessageBox.Show(this, "저장하지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return false; }
             WorldFill(); Refill(); Enable(); g.Invalidate(); Say("저장했습니다. 백업도 만들었습니다.", false); return true;
+        }
+
+        string lastDir;                          // 새 파일로 저장한 마지막 폴더
+        void AskNewFile()
+        {
+            if (doc == null || Blocked()) return;
+            using (SaveFileDialog d = new SaveFileDialog { Title = "새 파일로 저장 (원본은 그대로 둡니다)", Filter = doc.IsSave ? "삼국지12 세이브 (*.S12)|*.S12" : "삼국지12 시나리오 (*.dat)|*.dat", FileName = Path.GetFileName(doc.Path), InitialDirectory = lastDir ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), RestoreDirectory = true, OverwritePrompt = true })
+                if (d.ShowDialog(this) == DialogResult.OK) SaveNew(d.FileName);
+        }
+        public bool SaveNew(string p)
+        {
+            string from = Path.GetFileName(doc.Path); int n = Doc.NumberOf(p), was = Doc.NumberOf(doc.Path);
+            try { doc.SaveNew(p, backups); } catch (Exception e) { MessageBox.Show(this, "저장하지 못했습니다.\n\n" + e.Message, "삼국지12 PK 편집기"); return false; }
+            lastDir = Path.GetDirectoryName(p); if (!OpenPath(p)) return false;
+            Say("새 파일로 저장하고 그 파일을 열었습니다. 원본 " + from + " 은 그대로입니다." + (doc.IsSave || n > 0 ? "" : " 게임에서 쓰려면 이름이 Scenario번호.dat 이어야 합니다."), false); return true;
         }
 
         void Restore()

@@ -11,6 +11,7 @@ namespace GenEdit
         public static readonly string[] ItemKinds = { "명마", "검", "도", "대도", "모", "극", "부", "편", "타격", "암기", "궁", "병서", "정서", "사서", "경서", "논문", "의서", "기서", "지도", "장식", "약", "보물", "옥새" };
         public static readonly string[] ItemEffects = { "통솔", "무력", "지력", "정치", "퇴각 확실", "명성", "수명 연장" };
         public static readonly Field IKind = N("종류", 0x30, 0, 6, true, 0, 22), IEff = N("효과", 0x30, 6, 4, true, -1, 6), IVal = N("효과 값", 0x30, 10, 11, true, 0, 1000), ISkill = N("특기", 0x30, 21, 9, true, -1, 19), IWorth = N("가치", 0x34, 0, 8, false, 0, 100);
+        public static readonly Field IPic = N("그림", 0x38, 22, 10, false, 0, 1023);
         static readonly Field INo = N("번호", 0, 0, 10, false, 0, 299), IForce = N("소유 세력", 0x34, 17, 7, true, -1, 39), IGen = N("소유 무장", 0x38, 0, 12, true, -1, 1499), ICity = N("도시", 0x38, 12, 7, true, -1, 39), IState = N("상태", 0x38, 19, 3, false, 0, 2);
 
         public bool HasItems { get { return Sec.ContainsKey(0x8f) && Sec[0x8f].Plain.Length >= NI * IR; } }

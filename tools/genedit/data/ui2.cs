@@ -212,8 +212,8 @@ namespace GenEdit
             cList.DoubleClick += delegate { Item x = cList.SelectedItem as Item; if (x != null) GoGen(x.V); };
             cCall.Click += delegate
             {
-                using (PersonDialog p = new PersonDialog(doc, "데려올 무장 (Ctrl·Shift 로 여러 명)", -1, false, delegate(int i) { return doc.MoveBlock(i) == null && !(doc.InCity(curC).Contains(i)); }, true))
-                    if (p.ShowDialog(this) == DialogResult.OK) Try(doc.Names["도시"][curC] + "에 무장 " + p.Many.Count + "명 데려오기", delegate { foreach (int i in p.Many) doc.MoveTo(i, curC); });
+                using (PersonDialog p = new PersonDialog(doc, "데려올 무장 (Ctrl·Shift 로 여러 명)", -1, false, delegate(int i) { return doc.MoveBlock(i) == null && !(doc.InCity(curC).Contains(i)) && (doc.CityOwned(curC) || !doc.FreeIn(curC).Contains(i)); }, true))
+                    if (p.ShowDialog(this) == DialogResult.OK) Try(doc.Names["도시"][curC] + "에 무장 " + p.Many.Count + "명 데려오기", delegate { foreach (int i in p.Many) doc.MoveTo(i, curC, true); });
             };
         }
 
@@ -265,7 +265,7 @@ namespace GenEdit
                 cGov.Items.Clear(); cList.Items.Clear();
                 foreach (int i in here) { cGov.Items.Add(new Item(i, doc.Name(i))); cList.Items.Add(new Item(i, doc.Name(i) + (doc.Roles(i) != "" ? "  (" + doc.Roles(i) + ")" : ""))); }
                 foreach (object o in cGov.Items) if (((Item)o).V == doc.CityGov[c]) cGov.SelectedItem = o;
-                cGov.Enabled = !doc.IsSave && f >= 0; cOwn.Enabled = !doc.IsSave; cCall.Enabled = f >= 0;
+                cGov.Enabled = !doc.IsSave && f >= 0; cOwn.Enabled = !doc.IsSave; cCall.Enabled = true; if (f < 0) foreach (int i in doc.FreeIn(c)) cList.Items.Add(new Item(i, doc.Name(i) + "  (재야)"));
                 int m = Doc.MaxFac.Get(y, c * Doc.YR); cFacBox.Text = "시설 (이 도시는 " + m + "칸, 빈칸은 아직 짓지 않은 자리)   건물과 단계(1~5)";
                 for (int k = 0; k < 12; k++)
                 {

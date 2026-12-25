@@ -142,11 +142,25 @@ namespace GenEdit
         }
 
         // 도시로 옮긴다: 있는 곳·소속·신분을 함께 맞추고 시설 배치를 푼다. 세력이 바뀌면 충성을 100 으로 둔다.
-        public void MoveTo(int i, int city)
+        public void MoveTo(int i, int city) { MoveTo(i, city, false); }
+        // 주인 없는 도시로 옮기면 재야가 된다. 미등장·미발견은 show 를 켜지 않으면 신분은 두고 나올 도시만 바꾼다.
+        public void MoveTo(int i, int city, bool show)
         {
             string no = MoveBlock(i);
             if (no != null) throw new Exception(Name(i) + ": " + no);
-            if (!CityOwned(city)) throw new Exception("주인이 없는 도시로는 옮길 수 없습니다.");
+            if (!CityOwned(city))
+            {
+                if (IsRuler(i)) throw new Exception(Name(i) + ": 군주는 자기 세력의 도시로만 옮길 수 있습니다.");
+                All(delegate
+                {
+                    int st = G(i, "신분"), old = G(i, "소재");
+                    if (st < 2 && !show) { Put(i, "소재", city); return; }
+                    if (!IsSave) Alive(i); Free(i, city); Put(i, "봉록", 0);
+                    if (st < 2 && G(i, "등장년") > Year) Put(i, "등장년", Year);
+                    BuildCorps(); if (!IsSave && st == 3 && old >= 0 && old < NC) FixGov(old);
+                });
+                return;
+            }
             if (IsRuler(i) && CityForce(city) != ForceOf(i)) throw new Exception(Name(i) + ": 군주는 자기 세력의 도시로만 옮길 수 있습니다.");
             if (IsRuler(i) && CityCorps[city] != G(i, "군단")) throw new Exception(Name(i) + ": 군주는 직접 다스리는 도시로만 옮길 수 있습니다.");
             if (IsSave) { Place1(i, city, CityCorps[city]); return; }
@@ -159,14 +173,14 @@ namespace GenEdit
             });
         }
 
+        // 아직 등장하지 않았거나 사망한 무장을 지금 살아 있게 한다
+        void Alive(int i) { int st = G(i, "신분"), y = Year; if (st != 0 && st != 5) return; if (G(i, "등장년") > y) Put(i, "등장년", y); if (G(i, "몰년") <= y) Put(i, "몰년", y + 20); }
+        // 그 도시에 있는 재야 무장
+        public List<int> FreeIn(int c) { List<int> r = new List<int>(); for (int i = 0; i < Count; i++) if (G(i, "신분") == 2 && G(i, "소재") == c && Name(i).Trim() != "") r.Add(i); return r; }
         void Place1(int i, int city, int corps)
         {
             int st = G(i, "신분"), oldF = st == 3 ? ForceOf(i) : -1, r = i * Rec;
-            if (!IsSave)
-            {
-                int y = Year;
-                if (st == 0 || st == 5) { if (G(i, "등장년") > y) Put(i, "등장년", y); if (G(i, "몰년") <= y) Put(i, "몰년", y + 20); }
-            }
+            if (!IsSave) Alive(i);
             Put(i, "소재", city); Put(i, "군단", corps); Put(i, "신분", 3); GFac.Set(Gen, r, -1); GTribe.Set(Gen, r, -1);
             int nf = corps >= 0 ? BForce.Get(P(0x85), corps * CR) : -1;
             if (oldF != nf) { Put(i, "충성", 100); if (GRefuse.Get(Gen, r) == nf) GRefuse.Set(Gen, r, -1); if (!IsSave) GJoin.Set(Gen, r, Year); }
@@ -629,7 +643,7 @@ namespace GenEdit
         // 저장 전에 보여 줄 도시·세력 쪽 변경
         public List<string> DiffWorld()
         {
-            List<string> r = new List<string>(); if (!OtherChanged) return r;
+            List<string> r = new List<string>(); if (!OtherChanged && TechOffs == 0) return r;
             Doc o = Old(); byte[] y = P(0x82), y0 = o.P(0x82);
             if (!IsSave)
             {
@@ -658,7 +672,7 @@ namespace GenEdit
                 if (CityGov[c] != o.CityGov[c]) p.Add("태수 " + (o.CityGov[c] < 0 ? "없음" : o.Name(o.CityGov[c])) + " → " + (CityGov[c] < 0 ? "없음" : Name(CityGov[c])));
                 if (CityKind.Get(y, c * YR) != CityKind.Get(y0, c * YR)) p.Add("종류 " + Names["도시종류"][CityKind.Get(y0, c * YR)] + " → " + Names["도시종류"][CityKind.Get(y, c * YR)]);
                 if (Ill(c) != o.Ill(c)) p.Add("재해 " + IllNames[o.Ill(c)] + " → " + IllNames[Ill(c)]);
-                List<int> tn = Techs(c), t0 = o.Techs(c); foreach (int v in t0) if (!tn.Contains(v)) p.Add("기술 뺌: " + TechName(v)); foreach (int v in tn) if (!t0.Contains(v)) p.Add("기술 넣음: " + TechName(v));
+                List<int> tn = Techs(c), t0 = o.Techs(c); foreach (int v in t0) if (!tn.Contains(v)) p.Add("기술 뺌: " + TechName(v)); foreach (int v in tn) if (!t0.Contains(v)) p.Add("기술 넣음: " + TechName(v)); if (TechOff(c) && !tn.Exists(delegate(int v) { return !t0.Contains(v); }) && !t0.Exists(delegate(int v) { return !tn.Contains(v); })) p.Add("게임 속 기술 설명을 지금 기술에 맞춤");
                 foreach (Field x in CityNums) { int a = x.Get(y0, c * YR), b = x.Get(y, c * YR); if (a != b) p.Add(x.Label + " " + a + " → " + b); }
                 for (int k = 0; k < 12; k++) if (Facility(c, k) != o.Facility(c, k)) p.Add("시설 " + (k + 1) + " " + o.FacName(o.Facility(c, k)) + " → " + FacName(Facility(c, k)));
                 if (p.Count > 0) r.Add(Names["도시"][c] + ": " + string.Join(", ", p.ToArray()));
@@ -673,6 +687,35 @@ namespace GenEdit
             o.BuildCorps(); return o;
         }
 
+        // 원본은 두고 다른 파일로 쓴다. 이미 있는 파일이면 같은 종류인지 보고 먼저 백업한다
+        public static int NumberOf(string path)
+        {
+            string n = System.IO.Path.GetFileName(path).ToLowerInvariant(); int v;
+            return n.StartsWith("scenario") && n.EndsWith(".dat") && int.TryParse(n.Substring(8, n.Length - 12), System.Globalization.NumberStyles.None, null, out v) && v < 256 ? v : -1;
+        }
+        public void SaveNew(string target, string root)
+        {
+            target = System.IO.Path.GetFullPath(target);
+            if (string.Equals(target, System.IO.Path.GetFullPath(Path), StringComparison.OrdinalIgnoreCase)) throw new Exception("지금 열어 둔 파일입니다. 원본을 바꾸려면 [저장]을 쓰세요.");
+            int num = IsSave ? -1 : NumberOf(target), id = HId.Get(P(0x95), 0); byte[] data;
+            if (num == 0) throw new Exception("Scenario0.dat 은 모든 시나리오가 함께 쓰는 공통 파일이라 이 이름으로는 저장할 수 없습니다.");
+            // 게임은 파일 이름의 번호와 안에 적힌 번호가 다르면 열지 않는다
+            if (num > 0) HId.Set(P(0x95), 0, id & ~255 | num);
+            try { data = BuildAll(); } finally { if (num > 0) HId.Set(P(0x95), 0, id); }
+            if (!File.Exists(target)) { Allowed(delegate { WriteNew(target, data); }); return; }
+            string g = RunningGame(); if (g != null) throw new Exception("게임이 켜져 있습니다 (" + g + "). 게임을 끄고 다시 저장해 주세요.");
+            Doc t = new Doc { Path = target, Disk = File.ReadAllBytes(target) }; bool sv;
+            try { Layout(t.Disk, out sv); } catch (Exception) { throw new Exception("고른 파일은 삼국지12 시나리오나 세이브가 아닙니다. 덮어쓰지 않았습니다."); }
+            if (sv != IsSave) throw new Exception(IsSave ? "시나리오 파일에 세이브를 덮어쓸 수 없습니다." : "세이브 파일에 시나리오를 덮어쓸 수 없습니다.");
+            Allowed(delegate { t.Backup(root); }); Swap(target, data);
+        }
+        static void WriteNew(string path, byte[] data)
+        {
+            string tmp = path + ".tmp_무장편집";
+            try { File.WriteAllBytes(tmp, data); if (!Same(File.ReadAllBytes(tmp), data)) throw new Exception("쓴 내용이 다릅니다. 저장하지 않았습니다."); File.Move(tmp, path); }
+            finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        }
+
         // 지금 내용을 다른 시나리오 자리에 덮어쓴다(그 파일은 먼저 백업). 번호와 그 옆 4비트(뜻은 모름)만 그 자리 것을 쓴다
         public void SaveToSlot(string target, string root, Doc baseData)
         {
@@ -680,7 +723,7 @@ namespace GenEdit
             if (string.Equals(System.IO.Path.GetFullPath(target), System.IO.Path.GetFullPath(Path), StringComparison.OrdinalIgnoreCase)) throw new Exception("지금 열어 둔 파일입니다. [저장]을 쓰세요.");
             Doc t = Open(target, Cp, baseData); if (t.IsSave) throw new Exception("시나리오 파일이 아닙니다.");
             int id = HId.Get(P(0x95), 0); byte[] data;
-            HId.Set(P(0x95), 0, HId.Get(t.P(0x95), 0)); try { data = Build(); } finally { HId.Set(P(0x95), 0, id); }
+            HId.Set(P(0x95), 0, HId.Get(t.P(0x95), 0)); try { data = BuildAll(); } finally { HId.Set(P(0x95), 0, id); }
             t.WriteDisk(data, root);
         }
     }

@@ -2,14 +2,48 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace GenEdit
 {
+    // 보물 그림: 0~178 = resfiles_01.bin 의 5번째 묶음, 179~199 = resfiles_additem20_pk.bin. 256x256 B·G·R·A, 머리 0x2c
+    public class ItemPics
+    {
+        const int Main = 179; string game; Dictionary<int, Bitmap> cache = new Dictionary<int, Bitmap>();
+        public ItemPics(string g) { game = g; }
+        public Bitmap Get(int id)
+        {
+            Bitmap b; if (game == null || id < 0) return null; if (cache.TryGetValue(id, out b)) return b;
+            try { b = Read(id); } catch (Exception) { b = null; }
+            if (cache.Count > 60) cache.Clear();          // 화면에 떠 있을 수 있어 지우기만 하고 없애지는 않는다
+            cache[id] = b; return b;
+        }
+        Bitmap Read(int id)
+        {
+            bool add = id >= Main; int k = add ? id - Main : id;
+            using (FileStream f = new FileStream(Path.Combine(game, add ? "resfiles_additem20_pk.bin" : "resfiles_01.bin"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                long at = BitConverter.ToUInt32(Faces.At(f, 16 + (add ? 0 : 8 * 4), 4), 0); byte[] h = Faces.At(f, at, 8);
+                if (h[0] != 'L' || h[1] != 'I' || k >= BitConverter.ToInt32(h, 4)) return null;
+                byte[] e = Faces.At(f, at + 0x20 + 8 * k, 8); if (BitConverter.ToInt32(e, 4) != 256 * 256 * 4 + 0x2c) return null;
+                byte[] raw = Faces.At(f, at + BitConverter.ToUInt32(e, 0) + 0x2c, 256 * 256 * 4);
+                using (Bitmap full = new Bitmap(256, 256, PixelFormat.Format32bppArgb))
+                {
+                    BitmapData d = full.LockBits(new Rectangle(0, 0, 256, 256), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb); Marshal.Copy(raw, 0, d.Scan0, raw.Length); full.UnlockBits(d);
+                    int n = raw[(250 * 256 + 250) * 4 + 3] == 0 ? 240 : 256;      // 대부분 240x240 이고 나머지는 빈 자리
+                    return full.Clone(new Rectangle(0, 0, n, n), PixelFormat.Format32bppArgb);
+                }
+            }
+        }
+    }
+
     public partial class Shell
     {
         const int TItem = 3, TScen = 4; DataGridView gi = new DataGridView(); int curI = -1; Panel pi = new Panel(); TextBox iq = new TextBox(), iName = new TextBox(), iText = new TextBox(); ComboBox iWhere = new ComboBox(), iKind = new ComboBox(), iForce = new ComboBox(), iCity = new ComboBox(), iK = new ComboBox(), iE = new ComboBox(), iS = new ComboBox();
-        NumericUpDown iV, iW; Label iN = new Label(), iHead = new Label(), iAt = new Label(), iNote = new Label(); Button iGive, iStore, iHide, iOut, iSet; bool iload; Doc itemDoc; GroupBox iBox;
+        NumericUpDown iV, iW; Label iN = new Label(), iHead = new Label(), iAt = new Label(), iNote = new Label(); Button iGive, iStore, iHide, iOut, iSet; bool iload; Doc itemDoc; GroupBox iBox; PictureBox iPic = new PictureBox(); Label iNoPic = new Label(); ItemPics pics;
 
         void BuildItem()
         {
@@ -21,6 +55,8 @@ namespace GenEdit
             gi.SelectionChanged += delegate { if (!iload) ItemPick(); };
             pi.SetBounds(668, 4, t.ClientSize.Width - 674, h - 10); pi.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom; pi.AutoScroll = true; t.Controls.Add(pi);
             iHead.SetBounds(4, 4, 400, 24); iHead.Font = new Font("맑은 고딕", 12f, FontStyle.Bold); pi.Controls.Add(iHead); iAt.SetBounds(4, 32, 400, 22); pi.Controls.Add(iAt);
+            pics = new ItemPics(game); iPic.SetBounds(416, 67, 242, 242); iPic.SizeMode = PictureBoxSizeMode.Zoom; iPic.BorderStyle = BorderStyle.FixedSingle; iPic.BackColor = Color.FromArgb(40, 40, 48); pi.Controls.Add(iPic);
+            iNoPic.Dock = DockStyle.Fill; iNoPic.TextAlign = ContentAlignment.MiddleCenter; iNoPic.ForeColor = Color.Silver; iPic.Controls.Add(iNoPic);
             GroupBox a = new GroupBox { Text = "있는 곳 바꾸기 (여러 개를 골라 한꺼번에 해도 됩니다)", Left = 4, Top = 60, Width = 400, Height = 190 }; pi.Controls.Add(a);
             iGive = U.Btn("무장에게 주기…", 12, 24, 150, 30); a.Controls.Add(iGive); a.Controls.Add(new Label { Text = "그 무장이 가지고 시작합니다.", Left = 172, Top = 31, Width = 220, Height = 20, ForeColor = Color.DimGray });
             iForce.SetBounds(12, 66, 150, 24); iStore = U.Btn("이 세력 창고에 넣기", 172, 62, 150, 30); iCity.SetBounds(12, 106, 150, 24); iHide = U.Btn("이 도시에 숨기기", 172, 102, 150, 30); iOut = U.Btn("게임에 안 나오게 하기", 12, 144, 150, 30); a.Controls.AddRange(new Control[] { iForce, iStore, iCity, iHide, iOut });
@@ -54,9 +90,14 @@ namespace GenEdit
             gi.ClearSelection(); foreach (DataGridViewRow r in gi.Rows) if (keep.Contains((int)r.Tag)) r.Selected = true; if (gi.SelectedRows.Count == 0 && gi.RowCount > 0) { gi.CurrentCell = gi.Rows[0].Cells[0]; gi.Rows[0].Selected = true; } iload = false; ItemPick();
         }
 
+        void ItemPic()
+        {
+            Bitmap b = curI < 0 ? null : pics.Get(doc.ItemGet(curI, Doc.IPic)); iPic.Image = b; iNoPic.Visible = b == null;
+            iNoPic.Text = curI < 0 ? "보물을 하나만 고르면\n그림이 나옵니다" : "그림을 찾지 못했습니다";
+        }
         void ItemPick()
         {
-            if (doc == null) return; List<int> p = PickedItems(); bool one = p.Count == 1; iGive.Enabled = iStore.Enabled = iHide.Enabled = iOut.Enabled = p.Count > 0; iBox.Enabled = one; curI = one ? p[0] : -1;
+            if (doc == null) return; List<int> p = PickedItems(); bool one = p.Count == 1; iGive.Enabled = iStore.Enabled = iHide.Enabled = iOut.Enabled = p.Count > 0; iBox.Enabled = one; curI = one ? p[0] : -1; ItemPic();
             iHead.Text = one ? doc.ItemName(curI) : p.Count > 0 ? "보물 " + p.Count + "개" : "보물을 골라 주세요"; iAt.Text = ""; if (!one) { iNote.Text = ""; return; }
             int w = doc.ItemWhere(curI); iAt.Text = "지금 있는 곳: " + (w == 3 ? "게임에 안 나옴" : doc.ItemPlace(curI) + (w == 1 ? " 창고" : w == 2 ? "에 숨겨져 있음 (탐색으로 찾을 수 있음)" : "")); iload = true;
             iK.Items.Clear(); iE.Items.Clear(); iS.Items.Clear(); for (int i = 0; i < Doc.ItemKinds.Length; i++) iK.Items.Add(new Item(i, Doc.ItemKinds[i])); iE.Items.Add(new Item(-1, "없음")); for (int i = 0; i < Doc.ItemEffects.Length; i++) iE.Items.Add(new Item(i, Doc.ItemEffects[i])); iS.Items.Add(new Item(-1, "없음")); for (int i = 0; i < 20; i++) iS.Items.Add(new Item(i, doc.SkillName(i)));

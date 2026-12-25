@@ -218,6 +218,7 @@ namespace GenEdit
             x.Orig = (byte[])x.Gen.Clone();
             for (int i = 0; i < Count; i++) { cp.Read(x.Gen, i * Rec + 4, 5, true); cp.Read(x.Gen, i * Rec + 9, 5, true); cp.Read(x.Gen, i * Rec + 0x27, 5, true); }
             Doc b = x.Sec.ContainsKey(0x98) ? x : baseData;
+            x.Tab0 = b != null && b.Sec.ContainsKey(SecTech) ? b.Sec[SecTech].Plain : null;
             x.Names["특기"] = x.Table(b, 0x97, 136, 11);
             x.Names["병과"] = x.Table(b, 0x8b, 160, 11);
             x.Names["전법"] = x.Table(b, 0x98, 168, 11);
@@ -433,7 +434,7 @@ namespace GenEdit
                 if (got < 1000) return null;
                 int off;
                 if (Encoding.ASCII.GetString(h, 0, 12) == "SANGOKUSHI12") { if (f.Length != SaveTotal) return null; off = SaveHead; }
-                else if (Encoding.ASCII.GetString(h, 0, 4) == "ILNK") { int n = I32(h, 4); if (n != 15 && n != 16) return null; off = I32(h, 12); }
+                else if (Encoding.ASCII.GetString(h, 0, 4) == "ILNK") { int n = I32(h, 4); if (n < 15 || n > 17) return null; off = I32(h, 12); }
                 else return null;
                 if (off + 64 > got) return null;
                 return cp.Read(Crypt(h, off, 64), 4, 21).Trim();
@@ -466,6 +467,52 @@ namespace GenEdit
             Buffer.BlockCopy(c, 0, o, s.Off, s.Size);
             foreach (Section t in Sec.Values)
                 if (t.Id != SecGen && !Same(t.Plain, t.Orig)) { byte[] e = Crypt(t.Plain, 0, t.Size); Buffer.BlockCopy(e, 0, o, t.Off, t.Size); }
+            return o;
+        }
+
+        // ---------- 도시 기술 설명 표 (0xc2: 도시 40 x 12칸, 20B, 비트 12~19 = 기술 번호) ----------
+        // 게임의 기술 설명 창은 도시의 기술 칸이 아니라 이 표를 본다. 시나리오에는 없고 공통 파일(Scenario0)에만 있어서,
+        // 기술을 고친 시나리오에는 구획을 하나 더 넣는다. 게임은 공통 파일을 읽은 다음 시나리오에 든 구획을 번호대로 덮어 읽는다.
+        const int SecTech = 0xc2, TT = 20;
+        byte[] Tab0;                         // 공통 파일의 표
+        byte[] Tab { get { byte[] t = Sec.ContainsKey(SecTech) ? Sec[SecTech].Plain : Tab0; return t != null && t.Length == NC * MaxTech * TT ? t : null; } }
+        public bool TechOff(int c)
+        {
+            byte[] t = Tab; if (t == null) return false;
+            for (int k = 0; k < MaxTech; k++) if ((I32(t, (c * MaxTech + k) * TT) >> 12 & 0xff) != (I32(P(0x82), c * YR + 0x3c + 4 * k) & 0xff)) return true;
+            return false;
+        }
+        public int TechOffs { get { int n = 0; for (int c = 0; c < NC; c++) if (TechOff(c)) n++; return n; } }
+
+        // 저장할 내용: 고친 것 + 기술 설명 표 맞추기
+        public byte[] BuildAll()
+        {
+            byte[] d = Build(); if (TechOffs == 0) return d;
+            byte[] t = (byte[])Tab.Clone();
+            for (int r = 0; r < NC * MaxTech; r++)
+            {
+                int w = I32(t, r * TT) & ~0xff000 | (I32(P(0x82), r / MaxTech * YR + 0x3c + 4 * (r % MaxTech)) & 0xff) << 12;
+                Buffer.BlockCopy(BitConverter.GetBytes(w), 0, t, r * TT, 4);
+            }
+            byte[] e = Crypt(t, 0, t.Length);
+            if (Sec.ContainsKey(SecTech)) { Buffer.BlockCopy(e, 0, d, Sec[SecTech].Off, e.Length); return d; }
+            if (IsSave) throw new Exception("세이브에 도시 기술 설명 표가 없습니다.");
+            return AddSection(d, SecTech, e);
+        }
+
+        // ILNK: "ILNK", 개수 n, 위치 n개(0번 = 번호 목록), 파일 크기, 번호 n-1개, 구획들. 구획을 맨 뒤에 붙인다
+        static byte[] AddSection(byte[] d, int id, byte[] e)
+        {
+            int n = I32(d, 4), h = 12 + 4 * n;
+            if (I32(d, 8) != h || I32(d, 8 + 4 * n) != d.Length || I32(d, 12) != h + 4 * (n - 1) || d.Length % 4 != 0) throw new Exception("시나리오 파일의 짜임이 아는 것과 다릅니다. 저장하지 않았습니다.");
+            int[] w = new int[2 + (n + 1) + 1 + n]; int k = 0, all = d.Length + 8 + e.Length;
+            w[k++] = I32(d, 0); w[k++] = n + 1; w[k++] = h + 4;
+            for (int i = 1; i < n; i++) w[k++] = I32(d, 8 + 4 * i) + 8;
+            w[k++] = d.Length + 8; w[k++] = all;
+            for (int i = 0; i < n - 1; i++) w[k++] = I32(d, h + 4 * i);
+            w[k++] = id;
+            byte[] o = new byte[all]; int body = h + 4 * (n - 1);
+            Buffer.BlockCopy(w, 0, o, 0, 4 * w.Length); Buffer.BlockCopy(d, body, o, 4 * w.Length, d.Length - body); Buffer.BlockCopy(e, 0, o, all - e.Length, e.Length);
             return o;
         }
 
@@ -527,7 +574,12 @@ namespace GenEdit
 
         public void Save(string root)
         {
-            WriteDisk(Build(), root);
+            WriteDisk(BuildAll(), root);
+            bool sv; foreach (Section s in Layout(Disk, out sv))
+            {
+                if (!Sec.ContainsKey(s.Id)) { s.Plain = Crypt(Disk, s.Off, s.Size); Sec[s.Id] = s; }
+                else { Sec[s.Id].Off = s.Off; if (s.Id == SecTech) Sec[s.Id].Plain = Crypt(Disk, s.Off, s.Size); }
+            }
             Orig = (byte[])Gen.Clone();
             foreach (Section t in Sec.Values) t.Orig = (byte[])t.Plain.Clone();
         }
